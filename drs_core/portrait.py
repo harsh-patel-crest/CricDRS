@@ -1,0 +1,345 @@
+"""Portrait delivery replay. All geometry shares the solver's world coordinates."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+import subprocess
+import tempfile
+
+import cv2
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+from imageio_ffmpeg import get_ffmpeg_exe
+
+from .metrology import (STUMP_HEIGHT, STUMP_CENTER_HALF_W, WICKET_OUTER_HALF_W,
+                        BALL_RADIUS_M, DEFAULT_PITCH_LENGTH)
+
+FPS = 30
+DURATION = 13
+
+
+
+def ease(t, start, end):
+    u = min(1., max(0., (t - start) / (end - start)))
+    return u * u * (3 - 2 * u)
+
+
+@dataclass
+class Camera:
+    eye: np.ndarray
+    R: np.ndarray
+    f: float
+    center: np.ndarray
+
+    def project(self, points):
+        xyz = (np.asarray(points) - self.eye) @ self.R.T
+        z = xyz[..., 2]
+        return self.center + xyz[..., :2] * (self.f / np.maximum(z, .1))[..., None], z
+
+    def blend(self, other, u):
+        # Interpolate camera centres and rotations, never screen coordinates.
+        delta = cv2.Rodrigues(other.R @ self.R.T)[0]
+        rot = cv2.Rodrigues(delta * u)[0] @ self.R
+        return Camera(self.eye + (other.eye - self.eye) * u, rot,
+                      self.f + (other.f - self.f) * u,
+                      self.center + (other.center - self.center) * u)
+
+
+def orbit(target, yaw, radius, height, focal, center):
+    s, c = np.sin(yaw), np.cos(yaw)
+    eye = target + np.array([s * radius, -c * radius, height])
+    forward = (target - eye) / np.linalg.norm(target - eye)
+    right = np.array([c, s, 0.])
+    return Camera(eye, np.array([right, np.cross(forward, right), forward]), focal, center)
+
+
+def view_at(sec, real, length, width, height, bounce_distance):
+    # The initial view is calibrated. Orbit around the striker's wicket,
+    # backing off first so the full pitch fits before turning side-on.
+    if sec <= 5.05 or sec >= 12.15:
+        return real
+    target = np.array([0., length, .28])
+    center = np.array([width * .5, height * .505])
+    scale = width / 720
+    if sec <= 7.1:
+        high = orbit(target, 0, length + 20., 5.6, 3050 * scale, center)
+        return real.blend(high, ease(sec, 5.05, 6.1))
+    a = ease(sec, 7.1, 8.75)
+    b = ease(sec, 9.32, 10.97)
+    through = a - b
+    center += [width * .24 * through, height * .025 * through]
+    # Pull back during the turn. The oblique view can span more pixels
+    # than either endpoint, particularly for a long post-bounce flight.
+    turn_buffer = .75 * bounce_distance * 4 * a * (1 - a)
+    return orbit(target, np.pi * (.54 * a + .46 * b),
+                 (length + 20.) * (1 - a) + max(7.7, 1.76*bounce_distance) * through + 4.5 * b + turn_buffer,
+                 5.6 * (1 - a) + 1.18 * through + 2.2 * b,
+                 scale * (3050 - 2180 * through - 1875 * b), center)
+
+
+def fixed(p):
+    return np.rint(np.asarray(p) * 16).astype(np.int32)
+
+
+def polygon(img, pts, color):
+    cv2.fillConvexPoly(img, fixed(pts), color, cv2.LINE_AA, shift=4)
+
+
+def ground(img, cam, length):
+    w = WICKET_OUTER_HALF_W
+    pts, _ = cam.project([[-w, 0, 0], [w, 0, 0], [w, length, 0], [-w, length, 0]])
+    overlay = img.copy()
+    polygon(overlay, pts, (255, 89, 69))
+    cv2.addWeighted(overlay, .59, img, .41, 0, img)
+    for j in [0, 1]:
+        cv2.line(img, fixed(pts[j]), fixed(pts[3-j]), (255, 156, 139), 1, cv2.LINE_AA, 4)
+
+    def chalk(x0, y0, x1, y1):
+        p, _ = cam.project([[x0,y0,0], [x1,y0,0], [x1,y1,0], [x0,y1,0]])
+        polygon(img, p, (247, 250, 255))
+
+    for y, d in ((0, 1), (length, -1)):
+        chalk(-1.32, y-.018, 1.32, y+.018)
+        chalk(-1.83, y+d*1.22-.018, 1.83, y+d*1.22+.018)
+        for side in (-1, 1):
+            x = side * 1.32
+            chalk(x-.019, y-d*.65, x+.019, y+d*1.22)
+            for mark in (.305, .915):
+                x = side * mark
+                chalk(x-.022, y, x+.022, y+d*(.15 if mark < .4 else 1.22))
+
+
+def tube(img, points, radii, palette):
+    # Tapered cross-sections. Layer progressively narrower bands towards
+    # the light for a cylindrical highlight without gaps between samples.
+    if len(points) < 2:
+        return
+    diff = np.gradient(points, axis=0)
+    normals = np.column_stack((-diff[:,1], diff[:,0]))
+    normals /= np.maximum(.001, np.linalg.norm(normals, axis=1, keepdims=True))
+    offsets = normals * radii[:,None]
+    for lo, hi, color in palette:
+        outline = np.vstack([points + offsets * lo, (points + offsets * hi)[::-1]])
+        cv2.fillPoly(img, [fixed(outline)], color, cv2.LINE_AA, shift=4)
+
+
+WOOD = [(-1.18,1.18,(39,64,98)), (-1,1,(39,96,152)), (-.97,.69,(68,161,222)),
+        (-.82,.24,(116,202,248)), (-.6,-.28,(185,237,255))]
+RED = [(-1,1,(15,12,137)), (-.86,.69,(26,20,208)), (-.56,.15,(49,43,243))]
+
+
+def wicket(img, cam, y, scale):
+    half = STUMP_CENTER_HALF_W
+    def rod(a, b, radius):
+        p, depth = cam.project([a, b])
+        tube(img, p, np.maximum(.9*scale, radius * cam.f / depth), WOOD)
+    for x in sorted((-half, 0, half), key=lambda x: abs(cam.eye[0]-x), reverse=True):
+        rod([x,y,0], [x,y,STUMP_HEIGHT], .0175)
+    for x in [-half, 0]:
+        z = STUMP_HEIGHT + .008
+        rod([x,y,z], [x+half,y,z], .007)
+        rod([x+.018,y,z], [x+half-.018,y,z], .012)
+
+
+def path(img, cam, curve, fraction, scale, projected=False):
+    u = (len(curve)-1) * fraction
+    j = int(u)
+    visible = curve[:j+1]
+    if u > j:
+        visible = np.vstack([visible, curve[j] + (u-j)*(curve[j+1]-curve[j])])
+    p, z = cam.project(visible)
+    radii = np.clip(.031 * cam.f / np.maximum(.1,z), 2.35*scale, 9*scale)
+    if projected:
+        # Contrast the extrapolation with the red fitted path.
+        tube(img, p, radii * 1.35, [(-1, 1, (32, 48, 64)), (-.72, .72, (53, 202, 255))])
+    else:
+        tube(img, p, radii, RED)
+    return p[-1], z[-1]
+
+
+def ball(img, xy, radius):
+    # The white ball is the moving tip and the final intersection with the wicket plane.
+    for shift, factor, color in [(0,1.08,(23,27,106)), (0,.91,(195,203,227)),
+                                 (-.12,.74,(241,243,255)), (-.34,.32,(255,255,255))]:
+        cv2.circle(img, fixed(xy + radius*shift), round(16*radius*factor), color,
+                   -1, cv2.LINE_AA, 4)
+
+
+def verdict_color(key, value):
+    if "UMPIRE" in value:
+        return (211, 122, 6, 239)
+    if value in ("HITTING", "OUT", "IN LINE") or (key == "pitching" and value == "OUTSIDE OFF"):
+        return (184, 16, 20, 231)
+    return (6, 125, 25, 236)
+
+
+def label_font(size, bold):
+    for font in (("arialbd.ttf", "DejaVuSans-Bold.ttf") if bold else ("arial.ttf", "DejaVuSans.ttf")):
+        try:
+            return ImageFont.truetype(font, size)
+        except OSError:
+            pass
+    return ImageFont.load_default(size=size)
+
+
+def make_card(key, value, width):
+    # Render typography once, at double resolution, with a translucent header.
+    w, h = round(width*.35), round(width*.128)
+    im = Image.new("RGBA", (2*w, 2*h))
+    draw = ImageDraw.Draw(im)
+    box = (1,1,2*w-2,2*h-2)
+    r = round(width*.028)
+    draw.rounded_rectangle(box, r, fill=(13,17,22,185))
+    draw.rounded_rectangle((1,h,2*w-2,2*h-2), r, fill=verdict_color(key,value),
+                           corners=(False,False,True,True))
+    draw.rounded_rectangle(box, r, outline=(9,10,12,238), width=max(2,round(width*.006)))
+    draw.line((1,h,2*w-2,h), fill=(10,11,14,250), width=max(2,round(width*.005)))
+    title = "MODEL CALL" if key == "decision" else key.upper()
+    result = value.title().replace("'S", "'s")
+    for y, text, bold in [(h*.5,title,False),(h*1.5,result,True)]:
+        font = label_font(round(width*(.061 if bold else .064)), bold)
+        draw.text((w,y),text,font=font,anchor="mm",fill="white")
+    data = np.array(im.resize((w,h),Image.Resampling.LANCZOS))
+    return data[:,:,2::-1].astype(np.float32), data[:,:,3:].astype(np.float32)/255
+
+
+def cards(img, sprites, sec):
+    h,w = img.shape[:2]
+    for j,(rgb,mask) in enumerate(sprites):
+        start = 2.42 + j*.60
+        u = ease(sec,start,start+.22)
+        if u == 0:
+            continue
+        x = round(w*(.048-.025*(1-u)))
+        y = round(h*(.066+.083*(3-j)))
+        region = img[y:y+len(rgb),x:x+rgb.shape[1]]
+        alpha = mask*u
+        region[:] = rgb*alpha + region*(1-alpha)
+
+
+def make_notice(width, drs):
+    """Explain the basis of the replay, including saved demonstrations."""
+    source = drs.get("impact_source")
+    if drs.get("decision_basis") == "reviewed_demo":
+        text = "REVIEWED DEMO   /   ESTIMATED IMPACT"
+    elif source == "trajectory_change":
+        text = "PATH CHANGE   /   CONTACT UNVERIFIED"
+    elif source == "pad_region":
+        text = "PAD REGION   /   CONTACT UNVERIFIED"
+    else:
+        text = "PREDICTED IMPACT   /   CONTACT UNVERIFIED"
+    font = label_font(round(width * .044), True)
+    bbox = font.getbbox(text)
+    w = (bbox[2] - bbox[0]) // 2 + round(width * .05)
+    h = round(width * .053)
+    im = Image.new("RGBA", (2*w, 2*h))
+    draw = ImageDraw.Draw(im)
+    draw.rounded_rectangle((0, 0, 2*w-1, 2*h-1), radius=round(width*.018), fill=(11,19,30,224))
+    draw.text((w,h), text, font=font, anchor="mm", fill=(255,214,114))
+    data = np.asarray(im.resize((w,h),Image.Resampling.LANCZOS))
+    return data[:,:,2::-1].astype(np.float32), data[:,:,3:].astype(np.float32)/255
+
+
+class PortraitReplay:
+    def __init__(self, frames, cal, timing, drs, width=1080):
+        if width < 180 or width % 18:
+            raise ValueError("Width must be a multiple of 18 for even 9:16 video dimensions")
+        self.w, self.h = width, width*16//9
+        self.frames = frames
+        self.drs = drs
+        self.length = float(cal.get("pitch_length_m", DEFAULT_PITCH_LENGTH))
+        self.impact = int(drs["impact_frame"])
+        if not 0 <= self.impact < len(frames):
+            raise ValueError("Impact frame is outside the input video")
+        self.fps = float(timing["nominal_fps"])
+        self.live_end = min(1.85, self.impact/self.fps)
+        self.curves = [np.array(drs["curves_3d"][k], float)
+                       for k in ("pre_bounce","post_to_impact","projected_to_stumps")]
+        if not 0 < drs["r_bounce"][1] < self.length:
+            raise ValueError("Bounce outside the pitch. Review tracking before rendering.")
+        self.sprites = [make_card(k, drs["verdict"][k].upper(), width)
+                        for k in ("pitching","impact","wickets","decision")]
+
+        H,W = frames[self.impact].shape[:2]
+        K = np.asarray(cal["K"])
+        R = cv2.Rodrigues(np.asarray(cal["rvecs"][self.impact]))[0]
+        eye = -R.T @ np.asarray(cal["tvecs"][self.impact]).reshape(3)
+        base = Camera(eye, R, K[0,0], K[:2,2])
+        stumps,_ = base.project([[0,0,0],[0,self.length,0]])
+        scale = max(self.w/W, self.h/H)
+        # Use the same framing for the whole shot so pan and hand-held motion stay natural.
+        cx = np.clip(stumps[:,0].mean()*scale, width/2, W*scale-width/2)
+        cy = H*scale/2
+        shift = np.array([width/2-cx, self.h/2-cy])
+        self.camera = Camera(eye, R, K[0,0]*scale, K[:2,2]*scale+shift)
+        self.affine = np.column_stack([np.eye(2)*scale, shift])
+        self.freeze = self.crop(self.impact)
+        # Dim the still during virtual views, as in the POC camera tour.
+        blur = cv2.GaussianBlur(self.freeze, (0, 0), max(1., width/210))
+        self.dim = cv2.convertScaleAbs(blur, alpha=.49)
+        self.notice = make_notice(width, drs)
+
+    def crop(self, idx):
+        return cv2.warpAffine(self.frames[idx],self.affine,(self.w,self.h),
+                              flags=cv2.INTER_LINEAR,borderMode=cv2.BORDER_REPLICATE)
+
+    def draw(self, sec):
+        if sec < self.live_end:
+            idx = round(self.impact - (self.live_end-sec)*self.fps)
+            return self.crop(max(0,idx))
+        cam = view_at(sec, self.camera, self.length, self.w, self.h, self.length-self.drs["r_bounce"][1])
+        fade = ease(sec, 5.05, 6.10) * (1 - ease(sec, 12.02, 12.29))
+        img = cv2.addWeighted(self.freeze, 1-fade, self.dim, fade, 0)
+        scale = self.w/720
+        ground(img,cam,self.length)
+        near_first = cam.eye[1] > self.length/2
+        wicket(img,cam,0 if near_first else self.length,scale)
+        # Fitted flight first. Hold at impact before extending to the stumps.
+        a = self.live_end
+        for curve,start,end in zip(self.curves,[a,a+.47,3.30],[a+.47,a+.66,3.62]):
+            if sec < start:
+                break
+            tip, depth = path(img,cam,curve,min(1.,(sec-start)/(end-start)),scale,
+                              projected=curve is self.curves[-1])
+        if sec >= a+.66:
+            xy, z = cam.project(self.drs["r_impact"])
+            radius = max(7*scale, .085*cam.f / max(.1, z))
+            for c, width in [((30,30,45), 4), ((255,255,255), 2)]:
+                cv2.circle(img, fixed(xy), round(radius*16), c,
+                           max(1, round(width*scale)), cv2.LINE_AA, 4)
+        if not near_first:
+            wicket(img,cam,0,scale)
+        else:
+            wicket(img,cam,self.length,scale)
+        ball(img,tip,np.clip(cam.f*BALL_RADIUS_M/depth,3.45*scale,12*scale))
+        opacity = ease(sec,a,a+.15)
+        if 12.02 < sec < 12.29:
+            opacity *= min(1.,abs(sec-12.15)/.13)
+        if opacity < 1:
+            cv2.addWeighted(img,opacity,self.freeze,1-opacity,0,img)
+        cards(img,self.sprites,sec)
+        rgb, mask = self.notice
+        x, y = (self.w-rgb.shape[1])//2, round(self.h*.925)
+        region = img[y:y+len(rgb), x:x+rgb.shape[1]]
+        alpha = mask * ease(sec,a,a+.15)
+        region[:] = rgb*alpha + region*(1-alpha)
+        return img
+
+
+def render_broadcast_drs_video(frames,cal,timing,drs,out_mp4_path,pad_info=None,out_width=1080):
+    """Encode a silent 13-second H.264 MP4. Publish only after FFmpeg succeeds."""
+    replay = PortraitReplay(frames,cal,timing,drs,out_width)
+    dst = Path(out_mp4_path)
+    dst.parent.mkdir(parents=True,exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dst.parent) as folder:
+        tmp = Path(folder)/"encode.mp4"
+        command = [get_ffmpeg_exe(),"-loglevel","error","-f","rawvideo","-pix_fmt","bgr24",
+                   "-s",f"{replay.w}x{replay.h}","-r",str(FPS),"-i","pipe:0","-an","-c:v",
+                   "libx264","-preset","veryfast","-crf","16","-pix_fmt","yuv420p",
+                   "-movflags","+faststart",str(tmp)]
+        with subprocess.Popen(command,stdin=subprocess.PIPE) as proc:
+            for frame in range(FPS*DURATION):
+                proc.stdin.write(replay.draw(frame/FPS).tobytes())
+        if proc.returncode:
+            raise RuntimeError(f"FFmpeg failed with code {proc.returncode}")
+        tmp.replace(dst)

@@ -1,0 +1,17 @@
+{
+  "check_only": false,
+  "batter_hand": "RHB",
+  "pitch_length_m": 20.1168,
+  "clips": [
+    {
+      "video": "C:\\Users\\HarshPatel\\Desktop\\CricDRS-generalized\\CricDRS\\samples\\v5.mp4",
+      "folder": "C:\\Users\\HarshPatel\\Desktop\\CricDRS-generalized\\CricDRS\\output\\review-98sperc4\\001-v5",
+      "drs": "ERROR",
+      "zoom": "READY",
+      "reason": "TypeError ERROR  C:\\Users\\HarshPatel\\Desktop\\CricDRS-generalized\\CricDRS\\downloads\\TrackNet_best.pt references types outside the supported Ultralytics checkpoint format. Use an official Ultralytics model, i.e. 'yolo predict model=yolo26n.pt'",
+      "advice": "Inspect the reported error and the local model files.",
+      "zoom_frame": 59,
+      "zoom_method": "ball approach and estimated arrival"
+    }
+  ]
+}

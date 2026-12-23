@@ -1,0 +1,35 @@
+{
+  "check_only": false,
+  "batter_hand": "RHB",
+  "pitch_length_m": 20.1168,
+  "clips": [
+    {
+      "video": "C:\\Users\\HarshPatel\\Desktop\\CricDRS-latest\\CricDRS\\samples\\surat-v1.mp4",
+      "folder": "C:\\Users\\HarshPatel\\Desktop\\CricDRS-latest\\CricDRS\\output\\review-bom1h9u7\\001-surat-v1",
+      "drs": "UNAVAILABLE",
+      "zoom": "UNAVAILABLE",
+      "measured_frames": [
+        10,
+        14,
+        36,
+        38
+      ],
+      "tracked_frames": 56,
+      "sparse_calibration": false,
+      "alignment_replay": "C:\\Users\\HarshPatel\\Desktop\\CricDRS-latest\\CricDRS\\output\\review-bom1h9u7\\001-surat-v1\\surat-v1_alignment.mp4",
+      "stage": "incoming flight",
+      "total_frames": 64,
+      "duplicates": 7,
+      "effective_fps": 26.666666666666664,
+      "width": 716,
+      "height": 1274,
+      "valid_frames": 64,
+      "camera_profile": "elevated",
+      "median_rmse_px": 2.0835566293220897,
+      "candidate_frames": 63,
+      "reason": "No supported elevated-view bounce and incoming trajectory",
+      "advice": "Include release through bounce and a few clear frames after it. Use the original recording if possible.",
+      "zoom_reason": "Could not locate the striker's wicket. Use --force-zoom or manual controls."
+    }
+  ]
+}

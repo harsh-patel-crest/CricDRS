@@ -1,0 +1,48 @@
+{
+  "check_only": false,
+  "batter_hand": "RHB",
+  "pitch_length_m": 20.1168,
+  "clips": [
+    {
+      "video": "C:\\Users\\HarshPatel\\Desktop\\CricDRS-latest\\CricDRS\\samples\\new-v2.mp4",
+      "folder": "C:\\Users\\HarshPatel\\Desktop\\CricDRS-latest\\CricDRS\\output\\review-qckovttx\\001-new-v2",
+      "drs": "UNAVAILABLE",
+      "zoom": "APPROXIMATE",
+      "measured_frames": [
+        0,
+        2,
+        4,
+        6,
+        8,
+        10,
+        12,
+        14,
+        16,
+        18,
+        20,
+        22,
+        24,
+        26,
+        28,
+        30
+      ],
+      "tracked_frames": 0,
+      "sparse_calibration": false,
+      "alignment_replay": "C:\\Users\\HarshPatel\\Desktop\\CricDRS-latest\\CricDRS\\output\\review-qckovttx\\001-new-v2\\new-v2_alignment.mp4",
+      "stage": "incoming flight",
+      "total_frames": 31,
+      "duplicates": 4,
+      "effective_fps": 26.0,
+      "width": 720,
+      "height": 1280,
+      "valid_frames": 31,
+      "camera_profile": "elevated",
+      "median_rmse_px": 0.7100864908168325,
+      "candidate_frames": 31,
+      "reason": "No supported elevated-view bounce and incoming trajectory",
+      "advice": "Include release through bounce and a few clear frames after it. Use the original recording if possible.",
+      "zoom_frame": 16,
+      "zoom_method": "approximate swing after partial approach (no contact measurement)"
+    }
+  ]
+}

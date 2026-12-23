@@ -1,0 +1,150 @@
+"""Slow source-frame reviews. Separate files and labels from the verdict renderer."""
+from pathlib import Path
+import subprocess
+import tempfile
+
+import cv2
+import numpy as np
+from imageio_ffmpeg import get_ffmpeg_exe
+
+from .camera_recovery import transport
+
+TEAL = (205, 229, 68)
+GOLD = (36, 188, 255)
+WHITE = (246, 246, 246)
+BLUE = (254, 175, 90)
+GRAY = (180, 174, 163)
+INK = (29, 22, 14)
+
+
+def label(image, text, xy, width, color=WHITE, size=.65):
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    scale = min(size, width / max(1, cv2.getTextSize(text, font, 1., 1)[0][0]))
+    cv2.putText(image, text, xy, font, scale, color, 1, cv2.LINE_AA)
+
+
+def pixel(point, scale):
+    return round(point["u"]*scale), round(point["v"]*scale)
+
+
+def trail(image, i, points, motion, scale):
+    previous = None
+    for p in points:
+        f = p["frame"]
+        if f > i:
+            break
+        xy = transport([[p["u"], p["v"]]], motion, f, i)
+        if xy is None:
+            previous = None
+            continue
+        center = tuple(np.rint(xy[0]*scale).astype(int))
+        forecast = p["source"] == "prediction"
+        color = GOLD if forecast else TEAL
+        if previous is not None and not forecast:
+            cv2.line(image, previous, center, INK, 5, cv2.LINE_AA)
+            cv2.line(image, previous, center, color, 2, cv2.LINE_AA)
+        cv2.circle(image, center, 4, INK, -1, cv2.LINE_AA)
+        cv2.circle(image, center, 3, color, -1, cv2.LINE_AA)
+        if f == i:
+            cv2.circle(image, center, 12, color, 2, cv2.LINE_AA)
+        previous = center
+
+
+def draw_calibration(image, cal, i, scale):
+    """Draw only supported projections. Never display the placeholder poses."""
+    from .creases import world_corners
+    from .metrology import icc_stump_world_points
+    if not cal["valid_pose"][i]:
+        return "Camera unavailable"
+    length = cal["pitch_length_m"]
+    def pixels(world):
+        xy = cv2.projectPoints(world,cal["rvecs"][i],cal["tvecs"][i],
+                               cal["K"],cal["dist"])[0][:,0]
+        return np.rint(xy*scale).astype(np.int32)
+    overlay = image.copy()
+    for far in (True,False):
+        corners = pixels(world_corners(length,far))
+        cv2.polylines(overlay,[corners[[0,1,3,2]]],True,TEAL,1,cv2.LINE_AA)
+        for x,y in corners:
+            cv2.circle(overlay,(x,y),4,TEAL,2,cv2.LINE_AA)
+    stumps = pixels(icc_stump_world_points(length))
+    for a,b in zip(stumps[::2],stumps[1::2]):
+        cv2.line(overlay,a,b,GOLD,2,cv2.LINE_AA)
+    cv2.addWeighted(overlay,.82,image,.18,0.,image)
+    if i in cal["keyframes"]:
+        return "Measured"
+    if i in cal["tracked_from"]:
+        return f"Tracked from frame {cal['tracked_from'][i]}"
+    return "Interpolated"
+
+
+def render_review(frames, fps, cal, report, result, path, fit=None, estimate=False, calibration=False):
+    """Show measured pixels and search areas. Never feed this video back to tracking."""
+    searches = report.get("first_search", {}).get("search", []) + report.get("search", [])
+    rows = {r["frame"]: r for r in searches}
+    accepted = {p["frame"]:p for p in fit["inliers"]} if fit else {}
+    points = report.get("estimate", {}).get("points", [])
+    indices = [p["frame"] for p in points] if estimate else list(rows) + list(accepted)
+    first = max(0, min(indices)-round(.22*fps)) if indices else 0
+    last = min(len(frames)-1, max(indices)+round(.12*fps)) if indices else len(frames)-1
+    if estimate:
+        last = points[-1]["frame"]
+    h,w = frames[0].shape[:2]
+    scale = min(720/w, 1000/h)
+    W,H = 2*round(w*scale/2), 2*round(h*scale/2)
+    canvas_w = max(560,W)
+    x = (canvas_w-W)//2
+    path = Path(path)
+    title = "ESTIMATED PATH   /   NO VERDICT" if estimate else f"TRACKING REVIEW   /   {result}"
+    caption = "Teal  detector trail     Gold dots  prediction" if estimate else (
+        "Blue  search     White  original     Gold  retry     Teal  fit" if rows else
+        ("Teal  accepted observations   /   No crop retry" if fit else
+         report.get("failure", "No reliable track").split(" | ")[0]))
+    if calibration:
+        first, last = 0, len(frames)-1
+        title = "CAMERA ALIGNMENT   /   NO VERDICT"
+        caption = "Projected positions     Teal  creases     Gold  wickets"
+    with tempfile.TemporaryDirectory(dir=path.parent) as folder:
+        tmp = Path(folder)/"review.mp4"
+        command = [get_ffmpeg_exe(), "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgr24",
+                   "-s", f"{canvas_w}x{H+112}", "-r", "30", "-i", "pipe:0", "-an", "-c:v", "libx264",
+                   "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(tmp)]
+        rate = min(15., fps/3)
+        with subprocess.Popen(command, stdin=subprocess.PIPE) as proc:
+            for i in range(first,last+1):
+                image = cv2.resize(frames[i], (W,H), interpolation=cv2.INTER_AREA)
+                row = rows.get(i)
+                if calibration:
+                    source = draw_calibration(image,cal,i,scale)
+                elif estimate:
+                    trail(image, i, points, cal["frame_motion"], scale)
+                else:
+                    if row:
+                        a,b,c,d = [round(z*scale) for z in row["rect"]]
+                        cv2.rectangle(image,(a,b),(c,d),BLUE,2)
+                        for p in row["candidates"]:
+                            color = GOLD if p["source"].startswith("recovery_") else WHITE
+                            cv2.circle(image,pixel(p,scale),6,color,1,cv2.LINE_AA)
+                    if i in accepted:
+                        cv2.circle(image,pixel(accepted[i],scale),10,TEAL,2,cv2.LINE_AA)
+                canvas = np.full((H+112,canvas_w,3),INK,np.uint8)
+                canvas[52:52+H,x:x+W] = image
+                label(canvas,title,(16,33),canvas_w-32,GOLD if estimate else TEAL,.78)
+                label(canvas,caption,(16,H+76),canvas_w-32,WHITE,.58)
+                detail = f"Frame {i}   /   {fps:.2f} fps source"
+                if calibration:
+                    detail += "   /   " + source
+                elif cal is None or not cal["valid_pose"][i]:
+                    detail += "   /   Camera unavailable"
+                elif row and not estimate:
+                    detail += "   /   " + " ".join(f"{s}x" for s in row["scales"])
+                elif estimate:
+                    detail += "   /   Contact unverified"
+                label(canvas,detail,(16,H+99),canvas_w-32,GRAY,.51)
+                repeats = round((i-first+1)*30/rate)-round((i-first)*30/rate)
+                if i == last:
+                    repeats += 20
+                proc.stdin.write(canvas.tobytes()*repeats)
+        if proc.returncode:
+            raise RuntimeError("Recovery video encoding failed")
+        tmp.replace(path)

@@ -1,0 +1,5 @@
+-r requirements-render.txt
+ai-edge-litert>=2.1
+ultralytics>=8.4
+matplotlib>=3.8
+huggingface-hub>=0.25

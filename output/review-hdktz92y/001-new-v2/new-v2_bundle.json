@@ -1,0 +1,90 @@
+{
+  "video": "new-v2.mp4",
+  "tracking_status": "unavailable",
+  "tracking_result": "UNAVAILABLE",
+  "recovery": {
+    "mode": "auto",
+    "landmarks": "auto",
+    "stage": "incoming flight",
+    "total_frames": 31,
+    "duplicates": 4,
+    "effective_fps": 26.0,
+    "width": 720,
+    "height": 1280,
+    "initial_failure": "Fewer than two consistent wicket calibrations",
+    "dense_calibration": true,
+    "crease_keyframes": {
+      "0": {
+        "batter": "creases",
+        "bowler": "creases"
+      },
+      "2": {
+        "batter": "creases",
+        "bowler": "creases"
+      },
+      "4": {
+        "batter": "creases",
+        "bowler": "creases"
+      },
+      "6": {
+        "batter": "creases",
+        "bowler": "creases"
+      },
+      "8": {
+        "batter": "creases",
+        "bowler": "creases"
+      },
+      "10": {
+        "batter": "creases",
+        "bowler": "creases"
+      },
+      "12": {
+        "batter": "creases",
+        "bowler": "creases"
+      },
+      "14": {
+        "batter": "creases",
+        "bowler": "creases"
+      },
+      "16": {
+        "batter": "creases",
+        "bowler": "creases"
+      },
+      "18": {
+        "batter": "creases",
+        "bowler": "creases"
+      },
+      "20": {
+        "batter": "creases",
+        "bowler": "creases"
+      },
+      "22": {
+        "batter": "creases",
+        "bowler": "creases"
+      },
+      "24": {
+        "batter": "creases",
+        "bowler": "creases"
+      },
+      "26": {
+        "batter": "creases",
+        "bowler": "creases"
+      },
+      "28": {
+        "batter": "creases",
+        "bowler": "creases"
+      },
+      "30": {
+        "batter": "creases",
+        "bowler": "creases"
+      }
+    },
+    "camera_profile": "elevated",
+    "valid_frames": 31,
+    "median_rmse_px": 0.7100864908168325,
+    "candidate_frames": 31,
+    "failure": "No supported elevated-view bounce and incoming trajectory"
+  },
+  "reason": "No supported elevated-view bounce and incoming trajectory",
+  "drs": null
+}

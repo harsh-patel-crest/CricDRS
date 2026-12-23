@@ -1,0 +1,62 @@
+"""Run with python replay/test_replay.py. Uses the two reviewed sample bundles."""
+import json
+from pathlib import Path
+import unittest
+
+import cv2
+import numpy as np
+
+from drs_core.portrait import PortraitReplay, view_at, verdict_color, DURATION, FPS
+
+
+class ReplayTests(unittest.TestCase):
+    def setUp(self):
+        self.shots = []
+        for i in (2,3):
+            filename = Path(__file__).parent / "samples" / f"videoplayback-{i}.json"
+            bundle = json.loads(filename.read_text(encoding="utf8"))
+            cal = bundle["calibration"]
+            image = np.full((cal["H"],cal["W"],3), 127, np.uint8)
+            frames = [image] * len(cal["rvecs"])
+            replay = PortraitReplay(frames,cal,bundle["timing"],bundle["drs"],360)
+            self.shots.append((replay,cal))
+
+    def test_crop_registration(self):
+        for shot,cal in self.shots:
+            f = shot.impact
+            points = np.array([[0,0,0],[0,shot.length,0],shot.drs["r_bounce"]])
+            src = cv2.projectPoints(points, np.array(cal["rvecs"][f]), np.array(cal["tvecs"][f]),
+                                    np.array(cal["K"]), np.array(cal["dist"]))[0].reshape(-1,2)
+            expected = np.c_[src,np.ones(len(src))] @ shot.affine.T
+            np.testing.assert_allclose(shot.camera.project(points)[0],expected,atol=.01)
+
+    def test_visible_geometry(self):
+        for shot,_ in self.shots:
+            points = np.vstack([*shot.curves,[0.,0.,0.],[0.,shot.length,0.]])
+            for frame in range(FPS*DURATION):
+                t = frame/FPS
+                cam = view_at(t,shot.camera,shot.length,shot.w,shot.h,shot.drs["bounce_dist_from_stumps_m"])
+                self.assertTrue((cam.project(points)[1] > 0).all())
+                for key in ["r_bounce","r_impact","r_stumps"]:
+                    xy,_ = cam.project(shot.drs[key])
+                    if 5.05 <= t <= 12.15:
+                        self.assertTrue(0 <= xy[0] < shot.w and 0 <= xy[1] < shot.h)
+
+    def test_reveals(self):
+        for shot,_ in self.shots:
+            raw = shot.draw(.5)
+            self.assertEqual(raw.shape,(640,360,3))
+            self.assertTrue((raw == 127).all())
+            for n,t in enumerate((2.37,2.75,3.35,3.95,4.55)):
+                img = shot.draw(t)
+                for j in range(4):
+                    y = round((.066+.083*(3-j)+.046)*shot.h)
+                    self.assertEqual(bool(np.any(img[y,35] != 127)), j < n)
+
+    def test_call_colors(self):
+        self.assertNotEqual(verdict_color("pitching","OUTSIDE OFF"),verdict_color("impact","OUTSIDE OFF"))
+        self.assertEqual(verdict_color("wickets","UMPIRE'S CALL"),verdict_color("decision","UMPIRE'S CALL"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,23 @@
+{
+  "check_only": false,
+  "batter_hand": "RHB",
+  "pitch_length_m": 20.1168,
+  "clips": [
+    {
+      "video": "C:\\Users\\HarshPatel\\Desktop\\CricDRS-generalized\\CricDRS\\samples\\surat-v2.mp4",
+      "folder": "C:\\Users\\HarshPatel\\Desktop\\CricDRS-generalized\\CricDRS\\output\\review-7hqlbdmn\\001-surat-v2",
+      "drs": "UNAVAILABLE",
+      "zoom": "APPROXIMATE",
+      "stage": "calibration",
+      "total_frames": 47,
+      "duplicates": 8,
+      "effective_fps": 24.782608695652172,
+      "width": 716,
+      "height": 1274,
+      "reason": "Fewer than two consistent wicket calibrations",
+      "advice": "Keep both ends in view, including stumps or both crease intersections on each side. Avoid cuts and changing zoom.",
+      "zoom_frame": 29,
+      "zoom_method": "approximate swing after partial approach (no contact measurement)"
+    }
+  ]
+}

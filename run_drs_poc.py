@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+"""
+CricDRS experimental replay runner
+End-to-end single-camera DRS tracking, RK4 drag+swing 3D trajectory,
+automatic bounce & impact localization, conditional LBW geometry estimate and replay.
+"""
+import argparse
+from pathlib import Path
+from drs_core.bundle import video_digest
+from drs_core.camera_recovery import calibrate
+from drs_core.recovery import analyze
+from drs_core.elevated import camera_profile
+from drs_core.recovery_video import render_review
+from drs_core.gating import filter_static_candidates
+import json
+import os
+import time
+import cv2
+import numpy as np
+
+from drs_core.metrology import DEFAULT_PITCH_LENGTH, StumpMetrology, TrackingUnavailable
+from drs_core.physics_drs import RK4DragPhysicsDRS, compute_true_frame_timing
+from drs_core.portrait import render_broadcast_drs_video
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="CricDRS experimental single-camera replay")
+    ap.add_argument("--video", required=True, help="Input delivery video (.mp4)")
+    ap.add_argument("--cal-model", default="downloads/calibration.tflite", help="Stump keypoint TFLite model")
+    ap.add_argument("--cal-fallback", help="Retry rejected poses with this model (default: sibling calibrationLarge.tflite)")
+    ap.add_argument("--ball-model", default=None, help="Ball YOLO weights (e.g. yolo26x.pt; default: HF cricket-ball-yolo)")
+    ap.add_argument("--pitch-length", type=float, default=DEFAULT_PITCH_LENGTH, help="Pitch length in meters (ICC=20.1168)")
+    ap.add_argument("--batter-hand", default="RHB", choices=["RHB", "LHB"], help="Batter handedness")
+    ap.add_argument("--frame-stride", type=int, default=1, help="Pass 1 frame stride (e.g. 2 for 60fps clips)")
+    ap.add_argument("--frame-range", default=None, help="Optional Pass 1 frame range 'start:end'")
+    ap.add_argument("--out-dir", default="output", help="Output directory")
+    ap.add_argument("--width", type=int, default=1080, help="Portrait MP4 width, e.g. 720 or 1080")
+    ap.add_argument("--pose-model", help="Optional YOLO pose checkpoint for pad localization")
+    ap.add_argument("--extras", action="store_true", help="Also save diagnostics PNG and Three.js replay")
+    ap.add_argument("--prefix", help="Output filename prefix (defaults to input stem)")
+    ap.add_argument("--filter-static", action="store_true", help="Apply extra image motion filter in pass 1")
+    ap.add_argument("--trim-tail", action="store_true", help="Stop rough chains at a sharp deviation")
+    ap.add_argument("--recovery", choices=("off", "auto", "aggressive"), default="auto",
+                    help="On failure, retry camera poses and search native ball crops")
+    ap.add_argument("--recovery-debug", action="store_true", help="Write a separate slow tracking review MP4")
+    ap.add_argument("--allow-estimated", action="store_true", help="Permit a labelled 2D trail without a call")
+    ap.add_argument("--landmarks", choices=("auto", "stumps", "creases"), default="auto",
+                    help="Prefer wickets with crease fallback, require wickets, or prefer crease lines")
+    ap.add_argument("--calibration-only", action="store_true",
+                    help="Save camera measurements and stop before ball detection")
+    ap.add_argument("--camera", choices=("auto", "close", "elevated"), default="auto",
+                    help="Select the trajectory solver after camera calibration")
+    ap.add_argument("--check", action="store_true", help="Run the full tracking checks without rendering videos")
+    ap.add_argument("--save-calibration", action="store_true", help="Also save camera measurements and crease preview")
+    ap.add_argument("--calibration-replay", action="store_true", help="Show projected creases and wickets on supported frames")
+    args = ap.parse_args(argv)
+    if args.ball_model is None and Path("downloads/best.pt").is_file():
+        args.ball_model = "downloads/best.pt"
+    if args.width < 180 or args.width % 18:
+        ap.error("Width must be a multiple of 18 and at least 180")
+    if args.frame_stride < 1 or not 0 < args.pitch_length < float("inf"):
+        ap.error("Stride and pitch length must be positive")
+    if args.prefix and (Path(args.prefix).name != args.prefix or "/" in args.prefix or "\\" in args.prefix):
+        ap.error("Prefix must be a file name")
+    args.prefix = args.prefix or os.path.splitext(os.path.basename(args.video))[0]
+
+    t0 = time.time()
+    os.makedirs(args.out_dir, exist_ok=True)
+    suffix = "calibration" if args.calibration_only else "bundle"
+    json_path = os.path.join(args.out_dir, f"{args.prefix}_{suffix}.json")
+    report = {"mode": args.recovery, "landmarks": args.landmarks}
+    try:
+        run_delivery(args, t0, json_path, report)
+    except TrackingUnavailable as exc:
+        report["failure"] = str(exc)
+        with open(json_path, "w", encoding="utf8") as fp:
+            json.dump({"video": os.path.basename(args.video), "tracking_status": "unavailable",
+                       "tracking_result": "UNAVAILABLE", "recovery": report,
+                       "reason": str(exc), "drs": None}, fp, indent=2)
+        if args.recovery_debug and not args.check and hasattr(args, "review"):
+            review_video(args, report, "UNAVAILABLE")
+        print(f"[Tracking unavailable] {exc}")
+        print(f"No DRS verdict or full trajectory replay. See {json_path}")
+        return 2
+    return 0
+
+
+def review_video(args, report, status, fit=None, estimate=False):
+    name = "estimated" if estimate else "recovery_debug"
+    path = Path(args.out_dir) / f"{args.prefix}_{name}.mp4"
+    render_review(*args.review, report, status, path, fit, estimate)
+    print(f"[Review] {path}")
+
+
+def run_delivery(args, t0, json_path, report):
+
+    report["stage"] = "decode"
+    # Load video frames
+    cap = cv2.VideoCapture(args.video)
+    if not cap.isOpened():
+        if not Path(args.video).is_file():
+            raise FileNotFoundError(args.video)
+        raise OSError(f"Cannot open the video stream in {args.video}. Check the file and codec.")
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    frames = []
+    while True:
+        ok, fr = cap.read()
+        if not ok:
+            break
+        frames.append(fr)
+    cap.release()
+    if not frames:
+        raise TrackingUnavailable("No frames could be decoded from the video")
+
+    # Layer 0: True Physical Frame Timing (auto-detects 3:2 pulldown / duplicate frames)
+    timing = compute_true_frame_timing(frames, fps)
+    print(f"[Timing] {len(frames)} frames @ {fps:.2f} nominal -> {timing['effective_fps']:.2f} effective fps ({timing['n_duplicates']} dups)")
+
+    # Layer 1: 12-Keypoint Stump Metrology & Per-Frame 6-DOF Pose
+    report.update(stage="calibration", total_frames=len(frames), duplicates=timing["n_duplicates"],
+                  effective_fps=timing["effective_fps"], width=frames[0].shape[1], height=frames[0].shape[0])
+    met = StumpMetrology(args.cal_model, pitch_length_m=args.pitch_length)
+    args.review = (frames, fps, None)
+    cal = calibrate(met, frames, fps, args.cal_fallback, args.recovery, report, args.landmarks)
+    args.review = (frames, fps, cal)
+    profile = camera_profile(cal, args.camera)
+    report.update(camera_profile=profile, valid_frames=int(cal["valid_pose"].sum()),
+                  median_rmse_px=cal["median_rmse_px"])
+    if args.recovery_debug or args.calibration_only or args.save_calibration:
+        from drs_core.creases import calibration_preview
+        base = Path(args.out_dir) / f"{args.prefix}_calibration"
+        if "crease_keyframes" in report:
+            calibration_preview(frames, cal, str(base)+".png")
+        measurements = {
+            "video": Path(args.video).name, "video_sha256": video_digest(args.video),
+            "pitch_length_m": args.pitch_length, "valid_frames": int(cal["valid_pose"].sum()),
+            "total_frames": len(frames), "median_rmse_px": cal["median_rmse_px"],
+            "K": cal["K"].tolist(), "valid_pose": cal["valid_pose"].tolist(),
+            "tracked_from": cal["tracked_from"], "sparse_calibration": cal["sparse_calibration"],
+            "motion_breaks": cal["motion_breaks"],
+            "rvecs": cal["rvecs"].tolist(), "tvecs": cal["tvecs"].tolist(),
+            "keyframes": {str(i): {
+                "sources": k.get("sources", {"bowler":"stumps","batter":"stumps"}),
+                "rmse_px": k["rmse_px"],
+                "pixels": k.get("landmarks_2d",k.get("pts_2d")).tolist(),
+                "world_m": k.get("landmarks_3d",met.world_pts).tolist(),
+                "stump_confidence": k["confs"].tolist() if "confs" in k else None
+            } for i,k in cal["keyframes"].items()}
+        }
+        with open(str(base)+".json", "w", encoding="utf8") as fp:
+            json.dump(measurements, fp, indent=2, allow_nan=False)
+    print(f"[Metrology] Fallback frames={cal['fallback_frames']} | Rejected keyframes={cal['rejected_frames']}")
+    print(
+        f"[Metrology] f={cal['f_locked']:.1f}px | RMSE={cal['median_rmse_px']:.2f}px | "
+        f"kfs={cal['n_valid_keyframes']} (span {cal['valid_frame_span'][0]}..{cal['valid_frame_span'][1]}) | "
+        f"cam={np.round(cal['median_cam_pos'], 2)} m"
+    )
+
+    if args.calibration_replay and not args.check:
+        path = Path(args.out_dir) / f"{args.prefix}_alignment.mp4"
+        render_review(frames, fps, cal, {}, "CALIBRATION", path, calibration=True)
+        print(f"[Camera alignment] {path}")
+    if args.calibration_only:
+        print(f"[Camera measurements] {json_path}")
+        return
+    report["stage"] = "ball detection"
+    print(f"[Trajectory] Camera profile {profile}")
+    if profile == "elevated" and not args.pose_model:
+        pose_file = Path(args.cal_model).with_name("yolov8n-pose.pt")
+        if pose_file.is_file():
+            args.pose_model = str(pose_file)
+            print(f"[Trajectory] Using local pose checkpoint {pose_file}")
+    # Layer 2: Two-Pass Multi-Hypothesis 2D Ball Perception
+    from drs_core.perception import TwoPassBallPerception
+    perc = TwoPassBallPerception(ball_weights=args.ball_model, pose_weights=args.pose_model)
+    print(f"[Perception] model={perc.ball_weights} | classes={perc.classes} | imgsz=({perc.imgsz_a}, {perc.imgsz_b})")
+    frange = None
+    if args.frame_range:
+        a, b = args.frame_range.split(":")
+        frange = (int(a), int(b))
+    cands1 = perc.detect_pass1_topk(
+        frames, cal, fps, conf_thresh=0.04, top_k=5,
+        frame_range=frange, frame_stride=args.frame_stride,
+    )
+    print(f"[Pass 1] {len(cands1)} active frames with ball candidates")
+
+    if args.filter_static:
+        cands1, stats = filter_static_candidates(frames, cands1, step=args.frame_stride)
+        print(f"[Motion] {stats}")
+
+    report.update(stage="incoming flight", candidate_frames=len(cands1))
+    # Layer 3: Pre-Bounce RK4 RANSAC + Pass 2 Post-Bounce Cone + Batter Pad Localization
+    solver = RK4DragPhysicsDRS(pitch_length_m=args.pitch_length, batter_hand=args.batter_hand, trim_tail=args.trim_tail)
+    drs, pad_info = analyze(args, met, frames, cal, fps, timing, perc, solver, cands1, frange, report)
+    if drs is None:
+        status = "ESTIMATED"
+    else:
+        status = "RECOVERED" if "initial_failure" in report else "TRACKED"
+    if drs is not None:
+        report["stage"] = "complete"
+    print(f"[Tracking] {status}")
+
+    # Layer 5: Render Broadcast MP4, 4-Panel Engineering Diagnostics, Interactive 3D Studio & JSON
+    mp4_path = os.path.join(args.out_dir, f"{args.prefix}_fulltrack_replay.mp4")
+    png_path = os.path.join(args.out_dir, f"{args.prefix}_diagnostics.png")
+    html_path = os.path.join(args.out_dir, f"{args.prefix}_3d_replay.html")
+
+    with open(json_path, "w", encoding="utf8") as fp:
+        json.dump({
+            "tracking_status": "available" if drs else "estimated",
+            "tracking_result": status,
+            "recovery": report,
+            "video_sha256": video_digest(args.video),
+            "settings": {"camera": args.camera, "camera_profile": profile,
+                         "filter_static": args.filter_static, "trim_tail": args.trim_tail,
+                         "frame_range": args.frame_range, "frame_stride": args.frame_stride,
+                         "pose_model": args.pose_model, "cal_model": args.cal_model},
+            "video": os.path.basename(args.video),
+            "ball_model": perc.ball_weights,
+            "pitch_length_m": args.pitch_length,
+            "timing": {k: v for k, v in timing.items() if k not in ("is_dup", "t_true")},
+            "calibration": {
+                "K": cal["K"].tolist(),
+                "dist": cal["dist"].tolist(),
+                "rvecs": cal["rvecs"].tolist(),
+                "tvecs": cal["tvecs"].tolist(),
+                "W": cal["W"], "H": cal["H"],
+                "pitch_length_m": args.pitch_length,
+                "f_locked": cal["f_locked"],
+                "median_rmse_px": cal["median_rmse_px"],
+                "n_valid_keyframes": cal["n_valid_keyframes"],
+                "valid_frame_span": cal["valid_frame_span"],
+                "valid_pose": cal["valid_pose"].tolist(),
+                "motion_breaks": cal["motion_breaks"],
+                "fallback_frames": cal["fallback_frames"],
+                "rejected_frames": cal["rejected_frames"],
+                "cam_pos_m": cal["median_cam_pos"].tolist(),
+            },
+            "drs": drs,
+        }, fp, indent=2)
+
+    if args.check:
+        return
+    if args.recovery_debug:
+        review_video(args, report, status, drs)
+    if drs is None:
+        review_video(args, report, status, estimate=True)
+        print(f"[Estimated only] No verdict. {report['failure']}")
+        return
+    render_broadcast_drs_video(frames, cal, timing, drs, mp4_path, pad_info=pad_info, out_width=args.width)
+    if args.extras:
+        from drs_core.renderer import render_diagnostics_figure, render_3d_studio_html
+        render_diagnostics_figure(frames, cal, drs, png_path, pad_info=pad_info)
+        render_3d_studio_html(drs, cal, html_path)
+        print(f"Diagnostics   : {png_path}, {html_path}")
+
+    elapsed = time.time() - t0
+    print(f"\n=== CRICDRS POC COMPLETE ({elapsed:.1f}s) ===")
+    print(f"Inliers       : {drs['n_pre_inliers']} pre + {drs['n_post_inliers']} post | RMSE={drs['rmse_px']:.2f} px (max={drs['max_err_px']:.2f} px)")
+    print(f"Speed         : Release {drs['release_speed_kmh']:.1f} km/h -> Arrival {drs['arrival_speed_kmh']:.1f} km/h")
+    print(f"Bounce        : X={drs['r_bounce'][0]:+.3f} m, Y={drs['r_bounce'][1]:.2f} m ({drs['bounce_dist_from_stumps_m']:.2f} m from stumps)")
+    print(f"Impact        : f={drs['impact_frame']}, X={drs['r_impact'][0]:+.3f} m, Y={drs['r_impact'][1]:.2f} m, Z={drs['r_impact'][2]:.2f} m ({drs['impact_dist_from_stumps_m']:.2f} m from stumps)")
+    print(f"At Stumps     : X={drs['r_stumps'][0]:+.3f} m, Z={drs['r_stumps'][2]:.3f} m | Seam={drs['seam_deviation_deg']:+.2f} deg | COR={drs['cor_z']:.2f}")
+    print(f"Uncertainty   : sigma_X={drs['uncertainty']['stumps_sigma_x_m']*100:.1f} cm, sigma_Z={drs['uncertainty']['stumps_sigma_z_m']*100:.1f} cm")
+    print(f"Hit Prob      : Hitting={drs['uncertainty']['prob_hitting_pct']:.1f}%, Clipping={drs['uncertainty']['prob_clipping_pct']:.1f}%")
+    print(f"MODEL ESTIMATE ({args.batter_hand}, {drs['impact_source']}) : {drs['verdict']}")
+    print(f"Outputs       : {mp4_path}, {json_path}")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

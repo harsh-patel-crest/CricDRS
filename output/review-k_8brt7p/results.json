@@ -1,0 +1,27 @@
+{
+  "check_only": false,
+  "batter_hand": "RHB",
+  "pitch_length_m": 20.1168,
+  "clips": [
+    {
+      "video": "C:\\Users\\HarshPatel\\Desktop\\CricDRS-generalized\\CricDRS\\samples\\new-v1.mp4",
+      "folder": "C:\\Users\\HarshPatel\\Desktop\\CricDRS-generalized\\CricDRS\\output\\review-k_8brt7p\\001-new-v1",
+      "drs": "RECOVERED",
+      "zoom": "READY",
+      "stage": "complete",
+      "total_frames": 35,
+      "duplicates": 0,
+      "effective_fps": 30.0,
+      "width": 720,
+      "height": 1280,
+      "valid_frames": 35,
+      "camera_profile": "elevated",
+      "median_rmse_px": 1.05939108403134,
+      "candidate_frames": 35,
+      "initial_bounce_frame": 17,
+      "impact_frame": 22,
+      "zoom_frame": 22,
+      "zoom_method": "saved analysis"
+    }
+  ]
+}
