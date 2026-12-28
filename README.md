@@ -51,6 +51,68 @@ Each invocation gets a fresh `output/review-*` directory. The runner writes `res
 
 Exit codes for `run_auto.py` are 0 for full DRS and zoom on all inputs, 1 for a processing error and 2 for partial or unavailable results or invalid arguments. The other runners retain their own exit codes. An available track can still have a withheld LBW decision. Read `lbw.status`, `lbw.decision` and `lbw.reasons` independently of tracking success.
 
+### Wide Ball and Bowled reviews
+
+Existing commands default to `--review lbw`. Use `--review auto` to add both reviews, or `--review wide` or `--review bowled` to add just one. Both analysis runners accept these flags. They keep the existing LBW calculation, replay, zoom and exit codes. Use a short, continuous delivery filmed behind the bowler. Include the striker's crease, wicket and several frames after the ball passes. The 20.1168 m default remains in effect. Set `--pitch-length` for a measured shorter pitch, including box cricket.
+
+~~~powershell
+python run_auto.py samples/match-v4.mp4 --review auto --batter-hand RHB
+python run_auto.py samples --review auto --check
+~~~
+
+The bundle and each clip in `results.json` gain three fields. `delivery_evidence` contains the fitted crease crossing, detector bracket, contact cues, projected wicket intersection and observed stump motion. Frame numbers are zero-based and times use the physical capture clock. `review_inputs` records the supplied facts. `reviews.wide` and `reviews.bowled` contain the status, nullable decision, reasons and optional still image path. Read the original `lbw` separately. `--check` skips image and video generation.
+
+| Status | Meaning |
+|---|---|
+| candidate | Automatic evidence warrants inspection. No call. |
+| withheld | Missing, marginal or conflicting evidence. No call. |
+| unavailable | No validated full flight. No call. |
+| reviewed | The supplied facts and evidence support the indicated outcome. |
+| excluded | A supplied fact rules out this outcome. |
+
+**Wide** checks the ball's lateral position and height at the striker's popping crease. The ring marks the ball. Yellow guides show the off-side reference and, where applicable, the protected-area marker. The two short bars show estimated leg edges at release and when the ball crosses the crease. The review is for one delivery. It does not infer over history from filenames.
+
+~~~powershell
+python run_auto.py samples/wide-v1.mp4 --review wide --wide-profile t20i
+~~~
+
+| `--wide-profile` | Leg-side interpretation | Fast short deliveries allowed per over |
+|---|---|---|
+| `t20i` (default) | Protected area and leg position at delivery | 1 |
+| `odi` | Protected area and leg position at delivery | 2 |
+| `test` | Ordinary reach. Specify `--test-strict-leg` when the umpire applies the strict interpretation for negative tactics or use of the rough | 2 |
+| `mcc` | Normal reach and all relevant positions since the ball came into play | No fixed quota in this profile |
+
+- **Off side.** The default 0.89 m guide is a screening aid. Change it with `--wide-guide-m`. The review considers normal guard and sampled lateral movement. Movement away cannot narrow the guide. Moving toward the ball can put it within reach. A normal stroke remains an umpire judgement.
+- **Leg side.** In the strict profiles, a lateral candidate needs clearance of the 0.3048 m marker from middle stump. The review compares the outer leg edges at delivery and passage. Moving across later cannot create a Wide. A missing reference or a borderline crossing requires review. An above-head Wide is checked independently first.
+- **Height.** A bounced delivery clearing upright head height can be a Wide even over middle stump. An over-quota fast short ball triggers a no-ball check first. Use `--batter-height-m` and `--shoulder-height-m` for measured upright heights, `--short-balls-before` for the number already bowled this over (including qualifying Wides), and `--short-ball-limit` for a local quota. Use `--wide-passed` to confirm passage beyond the wicket. A positive height call needs verified height, passage, contact, legality and applicable quota history.
+- **Pose evidence.** With the local pose model, the tracker samples distinct frames from before estimated release to the crease. A side-on guard can suggest handedness for screening. Supply `--batter-hand RHB` or `LHB` to confirm it. Use `--wide-release-frame` for a reviewed zero-based release frame. `--release-legs-m -0.10 0.16` and `--crossing-legs-m -0.30 0.08` override estimated leg edges. Values run from left to right in metres from middle stump, positive to the right in the bowler's view. Pose estimates can miss an occluded foot, advance, switch hit or crouch. Check the original clip.
+- **Automatic stance.** Omit `--batter-hand` for screening. Wide samples up to 24 distinct calibrated views in the 0.7 seconds ending at estimated release or first detection. If tracking fails entirely, it samples the opening 0.35 seconds of the shot. Three or more consistent side-on poses are required. Check `reviews.wide.batter.hand_estimate`, `hand_frames` and `reviews.wide.hand_source` even when the ball track is unavailable. A reviewed hand takes precedence. Automatic estimates never set the LBW hand.
+- **Limited footage.** For a light ball at 40 effective fps or higher, Wide can use a separate image track when the fitted crossing is unavailable. It aligns the background, follows moving highlights across short gaps and checks the observed path on both sides of the estimated crossing. With only incoming detections it also looks for a visible bounce and checks the timing against the observed rise. Predicted pixels never count as observations. Overlapping pads, gloves, changing zoom and poor calibration can still cause misses or false candidates.
+- **Checking a candidate.** `reviews.wide.provisional` marks approximate timing and distances. Inspect `image_track.observations` and `passage` under `reviews.wide`. The new fallback records diagnostics in `image_tracking`. A candidate requires umpire review. The fallback cannot award a Wide, upgrade the original flight, or supply LBW or Bowled evidence. The lower-level `run_drs_poc.py` needs `--allow-estimated` to keep short tracks. `run_auto.py` already enables it.
+- **Overrides.** Use `--wide-body-contact` for a verified body touch before the first fielder. A reviewed no-ball overrides a Wide. No new Wide flag changes the LBW or Bowled verdict. Review any indicated no-ball before scoring. A confirmed Wide reports the one-run penalty, live ball and over-count treatment. Additional runs, dismissals, free hits, appeals and match scoring are outside this single-delivery tool.
+
+Rules checked against the [ICC October 2026 playing conditions](https://www.icc-cricket.com/about/cricket/rules-and-regulations/playing-conditions), clauses 22 and 41.6, the [leg-side marker guidance](https://www.icc-cricket.com/news/several-changes-made-to-icc-playing-conditions) and [permanent ODI/T20I change](https://www.icc-cricket.com/news/key-changes-across-formats-with-new-icc-playing-conditions). Local box-cricket rules may differ.
+
+**Bowled** needs a plausible ball arrival and persistent visible stump displacement. The three-frame image shows an approach exposure and two exposures with movement. A projection alone cannot prove a break. Bail-only dislodgements, hidden stumps and deflections away from the fitted line can be missed. No motion does not imply NOT BOWLED.
+
+#### Assisted review without rerunning detection
+
+Use the original clip and a checked bundle. Wide also accepts a limited 3D estimate or a video-linked image estimate with a measured detector sequence. To measure poses again, supply `--wide-pose-model downloads/yolov8n-pose.pt`. Otherwise the command uses saved pose evidence when available. Each command creates a new directory containing `reviews.json` and supported PNGs. It leaves the source bundle and LBW result unchanged. Replace the example paths and supply only facts actually verified by an umpire.
+
+~~~powershell
+python review_bundle.py --video delivery.mp4 --bundle delivery_bundle.json --review wide --batter-hand RHB --delivery legal --first-contact none --wide-reach beyond
+python review_bundle.py --video delivery.mp4 --bundle delivery_bundle.json --review wide --delivery legal --first-contact none --wide-passed --batter-height-m 1.78 --shoulder-height-m 1.46 --short-balls-before 0
+python review_bundle.py --video delivery.mp4 --bundle delivery_bundle.json --review bowled --delivery legal --wicket-event delivered-ball
+~~~
+
+- Use `--delivery legal` to confirm the delivery was not a no-ball. A reviewed `--delivery no-ball` excludes both outcomes.
+- For Wide, `--first-contact none` confirms no striker contact before a fielder touched the ball. `--wide-reach beyond` confirms passage past the wicket beyond normal stroke reach in the normal position and all relevant positions occupied during the delivery, accounting for movement. Use `within` for a reachable delivery. Bat or body contact excludes Wide.
+- For Bowled, `--wicket-event delivered-ball` confirms the striker's wicket was fairly broken by this delivery, without intervening contact with another player, umpire or the other wicket. A prior touch by the striker's bat or body is allowed. Use `intact` or `other` to exclude Bowled. Resolve competing contact cues with `--first-contact`.
+- Leave unverified facts unknown. The saved-bundle command inherits known LBW inputs and rejects conflicting replacements. Use a fresh analysis if the video or the original evidence has changed. Reviewed facts apply to one delivery only. When supplied during fresh analysis, existing shared flags such as `--first-contact` retain their original LBW meaning.
+
+See [MCC Law 22](https://www.lords.org/getmedia/a4ef9f77-2a25-4f5b-a286-4601f08e6334/Laws-of-Cricket-2017-Code-4th-Edition-%282026%29_5.pdf#page=38) and [Law 32](https://www.lords.org/getmedia/a4ef9f77-2a25-4f5b-a286-4601f08e6334/Laws-of-Cricket-2017-Code-4th-Edition-%282026%29_5.pdf#page=52). Check local playing conditions before using the review.
+
 ### Automatic single-camera contact review
 
 ~~~powershell

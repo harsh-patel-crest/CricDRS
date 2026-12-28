@@ -8,6 +8,7 @@ import run_drs_poc
 import run_zoom
 from drs_core.inference import add_device_argument, InferenceError
 from drs_core.lbw import add_review_args
+from drs_core.reviews import add_delivery_args, validate_delivery_args, WideOptions
 from drs_core.metrology import DEFAULT_PITCH_LENGTH
 from drs_core.lens import source_pixels
 
@@ -51,6 +52,14 @@ def assess(video, directory, args):
                "--allow-estimated", "--width", str(args.width), "--lens", args.lens]
     if args.batter_hand:
         command += ["--batter-hand", args.batter_hand]
+    if getattr(args, "review_mode", "lbw") != "lbw":
+        command += ["--review", args.review_mode]
+        for key in ("wide_guide_m", "wide_reach", "wicket_event", *WideOptions.__annotations__):
+            value = getattr(args, key, None)
+            if value is not None and value is not False:
+                command.append("--" + key.replace("_", "-"))
+                if value is not True:
+                    command.extend(map(str, value if isinstance(value, (list,tuple)) else [value]))
     for key in ("delivery","shot","first_contact","contact_frame","capture_fps"):
         if getattr(args,key,None) is not None:
             command += ["--"+key.replace("_","-"),str(getattr(args,key))]
@@ -64,6 +73,9 @@ def assess(video, directory, args):
         run_drs_poc.main(command)
         data = json.loads(bundle.read_text(encoding="utf8"))
         info = data["recovery"]
+        for key in ("reviews", "delivery_evidence", "review_inputs"):
+            if key in data:
+                result[key] = data[key]
         if "replay" in info:
             result["replay"] = info["replay"]
         if "inference" in info:
@@ -113,6 +125,8 @@ def assess(video, directory, args):
     zoom = ["--device", device, "--video", str(video), "--model-dir", str(models), "--pitch-length", str(args.pitch_length),
             "--output", str(directory / f"{stem}_zoom.mp4")]
     image_only = False
+    wide = result.get("reviews", {}).get("wide", {})
+    wide_zoom = False
     if result["drs"] in ("TRACKED","RECOVERED"):
         zoom += ["--bundle", str(bundle)]
     elif result["drs"] == "ESTIMATED" and result.get("replay", {}).get("contact_m") is not None:
@@ -133,11 +147,19 @@ def assess(video, directory, args):
             zoom += ["--impact-frame", str(end["frame"]), "--center", str(x), str(y)]
             image_only = True
             result.update(image_turn_frame=path["image_turn_frame"], detector_gap=path["detector_gap"])
+    elif result["drs"] == "ESTIMATED" and wide.get("status") == "candidate" and wide.get("image_track"):
+        w,h = info["width"],info["height"]
+        x,y = source_pixels(wide["image_track"]["pixel"], info.get("lens"), w, h)
+        if 0 <= x < w and 0 <= y < h:
+            zoom += ["--impact-frame", str(wide["frame"]), "--center", str(x), str(y)]
+            image_only = wide_zoom = True
     try:
         target = run_zoom.run(run_zoom.parser().parse_args(zoom), check=args.check)
         zoom_status = "APPROXIMATE" if image_only or target.partial_approach else "READY"
         method = target.method
-        if image_only:
+        if wide_zoom:
+            method = "provisional Wide crossing"
+        elif image_only:
             method = ("estimated deflection" if result.get("replay", {}).get("contact_m") is not None
                       else "last measured point of 2D path")
         result.update(zoom=zoom_status, zoom_frame=int(target.frame), zoom_method=method)
@@ -158,17 +180,23 @@ def main(argv=None):
     parser.add_argument("--pitch-length", type=float, default=DEFAULT_PITCH_LENGTH)
     parser.add_argument("--batter-hand", choices=("RHB","LHB"))
     add_review_args(parser)
+    add_delivery_args(parser)
     add_device_argument(parser)
     parser.add_argument("--project-estimated", action=argparse.BooleanOptionalAction, default=True,
                         help="Draw supported illustrative projections on short 3D tracks")
     parser.add_argument("--width", type=int, default=720)
     args = parser.parse_args(argv)
+    validate_delivery_args(parser, args)
     if args.capture_fps is not None and not 0 < args.capture_fps < float("inf"):
         parser.error("--capture-fps must be finite and positive")
     if not 0 < args.pitch_length < float("inf") or args.width < 180 or args.width % 18:
         parser.error("Use a positive pitch length and a width divisible by 18 of at least 180.")
     clips = inputs(args.source.resolve())
-    if len(clips)>1 and (args.contact_frame is not None or args.first_contact!="unknown"
+    if len(clips)>1 and (args.wide_passed or args.wide_body_contact or args.release_legs_m
+                         or args.crossing_legs_m or args.wide_release_frame is not None
+                         or args.short_balls_before is not None or args.batter_height_m or args.shoulder_height_m
+                         or args.wide_reach != "unknown" or args.wicket_event != "unknown"
+                         or args.contact_frame is not None or args.first_contact!="unknown"
                          or args.delivery!="unknown" or args.shot!="unknown"):
         parser.error("Apply reviewed facts to a single delivery")
     if not clips:

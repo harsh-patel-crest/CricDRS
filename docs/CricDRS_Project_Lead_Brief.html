@@ -56,7 +56,7 @@ table{font-size:9.3pt;line-height:1.28;margin:6pt 0}thead th,th small{font-size:
 @media print{#delivery .wrap{margin-top:7pt}#delivery .wrap h2{margin:0 0 3pt}#delivery footer{margin-top:6pt;padding-top:4pt}#delivery .action{margin:6pt 0;padding:5pt 8pt}#delivery .page-title{margin:9pt 0 5pt}}
 
 .problems th:first-child{width:21%}.problems th:nth-child(2){width:41%}
-@media screen and (max-width:720px){.problems td:nth-child(2):before{content:"What we face"}.problems td:nth-child(3):before{content:"How to address it"}}
+@media screen and (max-width:720px){.problems td:nth-child(2):before{content:"What we are facing"}.problems td:nth-child(3):before{content:"Action"}}
 @media print{#delivery .problems td,#delivery .problems th{padding:5pt 6pt}#delivery h2:not(.page-title){margin:9pt 0 4pt}#delivery .action{margin-top:9pt}#delivery ol li{margin-bottom:4pt}}
 </style>
 </head>
@@ -95,11 +95,12 @@ table{font-size:9.3pt;line-height:1.28;margin:6pt 0}thead th,th small{font-size:
 <h2 class="page-title" id="challenges">Challenges</h2>
 <div class="issues">
 
-<table aria-label="Current challenges and proposed responses" class="problems"><thead><tr><th scope="col">Challenge</th><th scope="col">What we face</th><th scope="col">How to address it</th></tr></thead><tbody>
-<tr><th scope="row">Tracking and zoom</th><td>Of 23 saved attempts with unavailable tracking, 15 failed on incoming flight and eight on calibration. Zooming can crop out reference lines.</td><td>Record with a fixed view. Compare failure causes on unique deliveries and recheck calibration after any zoom.</td></tr>
-<tr><th scope="row">One camera</th><td>The batter or umpire can hide the keeper, bails, grounded bat or bowler’s heel. We lack verified footage of the same ball from two angles.</td><td>Log which events are hidden. Trial a second camera at the end that accounts for most unresolved calls.</td></tr>
-<tr><th scope="row">Contact and control</th><td>The current system cannot reliably tell bat first from pad first. A sound alone cannot establish a fair catch.</td><td>Review original audio with the contact frames. Check the keeper’s control separately and withhold uncertain decisions.</td></tr>
-<tr><th scope="row">Validation data</th><td>The 26 available video files may include different edits of the same delivery. We lack an independently labelled test set for all six features.</td><td>Group edits, collect both batting hands and close calls, then ask two umpires to label unseen deliveries independently.</td></tr>
+<table aria-label="Current challenges and proposed responses" class="problems"><thead><tr><th scope="col">Challenge</th><th scope="col">What we are facing</th><th scope="col">Action</th></tr></thead><tbody>
+<tr><th scope="row">Ball tracking</th><td>Motion blur can hide the ball near the bounce.</td><td>Review missed frames and improve tracking.</td></tr>
+<tr><th scope="row">Camera zoom</th><td>Zooming can crop out stumps and crease lines.</td><td>Keep the camera fixed and avoid zooming.</td></tr>
+<tr><th scope="row">Blocked view</th><td>Players can hide the keeper, feet or bails.</td><td>Test a side view for close calls.</td></tr>
+<tr><th scope="row">Paired footage</th><td>We lack synchronized footage of the same delivery.</td><td>Record both angles with a shared sync signal.</td></tr>
+<tr><th scope="row">Field validation</th><td>Match accuracy is still unverified.</td><td>Compare results with independent umpire reviews.</td></tr>
 </tbody></table></div><h2>Decisions requested from the project lead</h2>
 <ol>
 <li><strong>Confirm scope and rules.</strong> Select the competition, local variations and source of match context for the main-camera pilot.</li>

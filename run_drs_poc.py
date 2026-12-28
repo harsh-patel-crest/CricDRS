@@ -12,6 +12,7 @@ from drs_core.camera_recovery import calibrate
 from drs_core.recovery import analyze
 from drs_core.inference import InferenceDevice, InferenceError, add_device_argument
 from drs_core.lbw import add_review_args, evidence, review_delivery
+from drs_core.reviews import add_delivery_args, additional_reviews, validate_delivery_args
 from drs_core.elevated import camera_profile
 from drs_core.recovery_video import render_review
 from drs_core.gating import filter_static_candidates
@@ -59,12 +60,14 @@ def main(argv=None):
     ap.add_argument("--save-calibration", action="store_true", help="Also save camera measurements and crease preview")
     ap.add_argument("--calibration-replay", action="store_true", help="Show projected creases and wickets on supported frames")
     add_review_args(ap)
+    add_delivery_args(ap)
     add_device_argument(ap)
     ap.add_argument("--project-estimated", action="store_true",
                     help="Show an illustrative uninterrupted path for a supported short flight")
     ap.add_argument("--reference-video", help="Longer recording containing this exact clip")
     ap.add_argument("--reference-bundle", help="Analysis JSON from the longer recording")
     args = ap.parse_args(argv)
+    validate_delivery_args(ap, args)
     if args.capture_fps is not None and not 0 < args.capture_fps < float("inf"):
         ap.error("--capture-fps must be finite and positive")
     if bool(args.reference_video) != bool(args.reference_bundle):
@@ -97,7 +100,9 @@ def main(argv=None):
             json.dump({"video": os.path.basename(args.video), "tracking_status": "unavailable",
                        "tracking_result": "UNAVAILABLE", "recovery": report,
                        "lbw": dict(status="withheld",decision=None,reasons=[str(exc)],inputs=evidence(args)),
-                       "reason": str(exc), "drs": None}, fp, indent=2)
+                       "reason": str(exc), "drs": None,
+                       **additional_reviews(args, failure=str(exc),
+                                            **getattr(args, "_wide_context", {}))}, fp, indent=2)
         if args.recovery_debug and not args.check and hasattr(args, "review"):
             review_video(args, report, "UNAVAILABLE")
         print(f"[Tracking unavailable] {exc}")
@@ -236,6 +241,9 @@ def run_delivery(args, t0, json_path, report):
     # Layer 2: Two-Pass Multi-Hypothesis 2D Ball Perception
     from drs_core.perception import TwoPassBallPerception
     perc = TwoPassBallPerception(ball_weights=args.ball_model, pose_weights=args.pose_model, runtime=runtime)
+    if args.review_mode in ("auto", "wide") and args.pose_model:
+        # A failed trajectory can still yield an independent pre-delivery stance.
+        args._wide_context = dict(frames=frames, cal=cal, timing=timing, pose=perc.pose_model)
     print(f"[Perception] model={perc.ball_weights} | classes={perc.classes} | imgsz=({perc.imgsz_a}, {perc.imgsz_b})")
     frange = None
     if args.frame_range:
@@ -289,6 +297,11 @@ def run_delivery(args, t0, json_path, report):
     if drs is not None:
         report["stage"] = "complete"
     print(f"[Tracking] {status}")
+    extra = additional_reviews(args, drs, cal, timing, frames=frames, estimate=report.get("estimate"),
+                               pose=perc.pose_model if args.pose_model and args.review_mode in ("auto", "wide") else None)
+    if extra and not args.check:
+        from drs_core.review_images import save_review_images
+        save_review_images(extra, frames, cal, Path(args.out_dir), args.prefix)
 
     # Layer 5: Render Broadcast MP4, 4-Panel Engineering Diagnostics, Interactive 3D Studio & JSON
     mp4_path = os.path.join(args.out_dir, f"{args.prefix}_fulltrack_replay.mp4")
@@ -300,6 +313,7 @@ def run_delivery(args, t0, json_path, report):
             "tracking_status": "available" if drs else "estimated",
             "tracking_result": status,
             "lbw": lbw,
+            **extra,
             "recovery": report,
             "video_sha256": video_digest(args.video),
             "settings": {"camera": args.camera, "camera_profile": profile,
