@@ -39,7 +39,7 @@ def main(argv=None):
     ap.add_argument("--frame-stride", type=int, default=1, help="Pass 1 frame stride (e.g. 2 for 60fps clips)")
     ap.add_argument("--frame-range", default=None, help="Optional Pass 1 frame range 'start:end'")
     ap.add_argument("--out-dir", default="output", help="Output directory")
-    ap.add_argument("--width", type=int, default=1080, help="Portrait MP4 width, e.g. 720 or 1080")
+    ap.add_argument("--width", type=int, default=1080, help="Short edge in pixels (height for Run Out)")
     ap.add_argument("--pose-model", help="Optional YOLO pose checkpoint for pad localization")
     ap.add_argument("--extras", action="store_true", help="Also save diagnostics PNG and Three.js replay")
     ap.add_argument("--prefix", help="Output filename prefix (defaults to input stem)")
@@ -89,6 +89,9 @@ def main(argv=None):
 
     t0 = time.time()
     os.makedirs(args.out_dir, exist_ok=True)
+    if args.review_mode == "runout":
+        from drs_core.runout import review_clip, exit_code
+        return exit_code(review_clip(Path(args.video), Path(args.out_dir), args.prefix, args))
     suffix = "calibration" if args.calibration_only else "bundle"
     json_path = os.path.join(args.out_dir, f"{args.prefix}_{suffix}.json")
     report = {"mode": args.recovery, "landmarks": args.landmarks}
@@ -96,13 +99,18 @@ def main(argv=None):
         run_delivery(args, t0, json_path, report)
     except TrackingUnavailable as exc:
         report["failure"] = str(exc)
+        extra = additional_reviews(args, failure=str(exc), **getattr(args, "_wide_context", {}))
+        if not args.check and "wide" in extra.get("reviews", {}) and hasattr(args, "review"):
+            from drs_core.wide_replay import save_wide_replay
+            frames, fps, cal = args.review
+            save_wide_replay(extra, frames, cal, dict(nominal_fps=fps),
+                             args.out_dir, args.prefix, width=args.width)
         with open(json_path, "w", encoding="utf8") as fp:
             json.dump({"video": os.path.basename(args.video), "tracking_status": "unavailable",
                        "tracking_result": "UNAVAILABLE", "recovery": report,
                        "lbw": dict(status="withheld",decision=None,reasons=[str(exc)],inputs=evidence(args)),
                        "reason": str(exc), "drs": None,
-                       **additional_reviews(args, failure=str(exc),
-                                            **getattr(args, "_wide_context", {}))}, fp, indent=2)
+                       **extra}, fp, indent=2)
         if args.recovery_debug and not args.check and hasattr(args, "review"):
             review_video(args, report, "UNAVAILABLE")
         print(f"[Tracking unavailable] {exc}")
@@ -302,6 +310,9 @@ def run_delivery(args, t0, json_path, report):
     if extra and not args.check:
         from drs_core.review_images import save_review_images
         save_review_images(extra, frames, cal, Path(args.out_dir), args.prefix)
+        if "wide" in extra["reviews"]:
+            from drs_core.wide_replay import save_wide_replay
+            save_wide_replay(extra, frames, cal, timing, args.out_dir, args.prefix, drs, args.width)
 
     # Layer 5: Render Broadcast MP4, 4-Panel Engineering Diagnostics, Interactive 3D Studio & JSON
     mp4_path = os.path.join(args.out_dir, f"{args.prefix}_fulltrack_replay.mp4")

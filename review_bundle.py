@@ -96,6 +96,10 @@ def review_saved(args, data):
     args.out_dir.mkdir(parents=True, exist_ok=True)
     directory = Path(mkdtemp(prefix="review-", dir=args.out_dir.resolve()))
     save_review_images(extra, frames, cal, directory, args.video.stem)
+    if "wide" in extra["reviews"] and not getattr(args, "no_wide_replay", False):
+        from drs_core.wide_replay import save_wide_replay
+        save_wide_replay(extra, frames, cal, timing, directory, args.video.stem,
+                         track, getattr(args, "width", 720))
     path = directory / "reviews.json"
     path.write_text(json.dumps(dict(video_sha256=data["video_sha256"], bundle=str(args.bundle.resolve()),
                                     **extra), indent=2, allow_nan=False), encoding="utf8")
@@ -108,12 +112,16 @@ def main(argv=None):
     parser.add_argument("--bundle", type=Path, required=True)
     parser.add_argument("--out-dir", type=Path, default=Path("output"))
     parser.add_argument("--wide-pose-model", type=Path, help="Optional local YOLO pose checkpoint")
+    parser.add_argument("--no-wide-replay", action="store_true", help="Skip the separate Wide MP4")
+    parser.add_argument("--width", type=int, default=720, help="Width of the portrait Wide replay")
     parser.add_argument("--batter-hand", choices=("RHB", "LHB"))
     parser.add_argument("--delivery", choices=("legal", "no-ball", "unknown"), default="unknown")
     parser.add_argument("--first-contact", choices=("bat", "pad", "simultaneous", "none", "unknown"),
                         default="unknown")
     add_delivery_args(parser, saved=True)
     args = parser.parse_args(argv)
+    if args.width < 180 or args.width % 18:
+        parser.error("Use a width divisible by 18 and at least 180")
     validate_delivery_args(parser, args)
     try:
         path = review_saved(args, json.loads(args.bundle.read_text(encoding="utf8")))

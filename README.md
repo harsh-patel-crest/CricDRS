@@ -2,6 +2,52 @@
 
 Use this folder as the single development tree. It combines Astra's camera, detection, fitting and portrait replay with selected Claude checks and visual cues. Both originals remain separate. This is a single-camera prototype for reviewing cricket deliveries. A plausible curve cannot establish a legal delivery, pad contact, bat order or shot intent.
 
+## FastAPI server
+
+Run these commands in the project folder using the Python environment for the pipeline. For the GPU setup below, replace `python` with `.\.venv-gpu\Scripts\python.exe`.
+
+~~~powershell
+python -m pip install -r requirements-api.txt
+python -m uvicorn api:app --host 127.0.0.1 --port 8000 --workers 1
+~~~
+
+Open [interactive API docs](http://127.0.0.1:8000/docs) to upload a clip, or use the following in a second PowerShell window. This example runs LBW, Wide, Bowled and zoom checks without rendering MP4s. Remove `&check=true` to render supported replays.
+
+~~~powershell
+$base = "http://127.0.0.1:8000"
+Invoke-RestMethod "$base/health"
+$job = curl.exe -fsS -F "video=@samples/match-v4.mp4" "$base/jobs?review=auto&check=true&batter_hand=RHB" | ConvertFrom-Json
+do {
+    Start-Sleep -Seconds 2
+    $job = Invoke-RestMethod "$base$($job.status_url)"
+    $job.status
+} while ($job.status -in "queued", "running")
+$job.error
+$job.result | ConvertTo-Json -Depth 12
+foreach ($file in $job.artifacts.PSObject.Properties) {
+    Invoke-WebRequest "$base$($file.Value)" -OutFile $file.Name
+}
+~~~
+
+To try a model-free side-on review, use this upload and the same polling loop.
+
+~~~powershell
+$job = curl.exe -fsS -F "video=@samples/runout-v1.mp4" "$base/jobs?review=runout" | ConvertFrom-Json
+~~~
+
+| Request | Response |
+|---|---|
+| `GET /health` | Server availability, configured device, missing required checkpoint filenames and queue usage. This does not run inference. |
+| `POST /jobs` | Multipart field `video` with one delivery. Returns HTTP 202 with `job_id`, `status_url` and a matching `Location` header. |
+| `GET /jobs/{job_id}` | Poll until `completed` or `failed`. Inspect `error`, `result` and the `artifacts` filename-to-URL map. |
+| `GET /jobs/{job_id}/artifacts/{filename}` | Download a listed JSON bundle, PNG image or MP4 replay. |
+
+Pass review settings in the query string using underscores. The default is `review=lbw`. Other modes are `auto`, `wide`, `bowled` and `runout`. Use zero-based frame numbers. Repeat a parameter for each coordinate, for example `?review=runout&break_frame=83&crease_point=1269&crease_point=722`. Only supply a reviewed fact such as `runout_decision` if independently established. A completed job can still have unavailable tracking or a withheld call. Read `result.lbw`, `result.reviews`, `result.drs` and `result.zoom` as applicable.
+
+Use short MP4, MOV, M4V, AVI, MKV or WebM files up to 128 MiB. The worker decodes the clip one frame at a time to enforce a 2 GiB limit on total frame data before analysis. The API returns 413 for oversized uploads, 415 for unsupported extensions, 422 for invalid options and 503 for missing required models or a full queue. Decoding and processing errors appear on the job after submission.
+
+Use **one Uvicorn worker** for this local service. It accepts up to five active jobs and processes them one at a time. The queue is in memory. Resubmit interrupted jobs after a crash. Finished reports and artifacts persist in `output/api/<job_id>` until you remove the directory. The worker deletes its uploaded copy after processing. Set `DRS_OUTPUT_DIR`, `DRS_MODEL_DIR` (default `downloads`) and `DRS_DEVICE` (`auto`, `cpu`, `cuda:0`) before startup to override defaults. The server has no authentication. Keep it on localhost with trusted clips. For shared deployment, add access control, request body limits before multipart parsing, and isolated processing with resource limits.
+
 ## Windows GPU setup
 
 Install 64-bit Python 3.12. From the project folder in PowerShell, run the following once with internet access.
@@ -51,6 +97,55 @@ Each invocation gets a fresh `output/review-*` directory. The runner writes `res
 
 Exit codes for `run_auto.py` are 0 for full DRS and zoom on all inputs, 1 for a processing error and 2 for partial or unavailable results or invalid arguments. The other runners retain their own exit codes. An available track can still have a withheld LBW decision. Read `lbw.status`, `lbw.decision` and `lbw.reasons` independently of tracking success.
 
+### Run-out review
+
+Use `--review runout` for a short, continuous side-on shot of one end. Keep the
+wicket, crease, bat and runner's feet visible before and after the break.
+This mode runs independently of LBW and Zoom, without model files. Install
+`requirements-render.txt` for this workflow. The existing `--review auto`
+continues to handle behind-bowler deliveries.
+
+~~~powershell
+python run_auto.py samples/runout-v1.mp4 --review runout
+python run_auto.py samples/runout-v1.mp4 --review runout --check
+~~~
+
+The 13-second silent landscape replay starts in slow motion, steps forward
+and back through the source pictures around the break, then compares
+synchronized wicket and crease crops. The final card holds the selected frame.
+The frame strip highlights the current picture and marks the review frame in
+gold. Frame numbers start at zero. Times refer to playback in the constant-rate
+source file. Repeated pictures are skipped when stepping. No frames are
+interpolated. `--width` sets the short edge (720 produces 1280 × 720).
+
+Automatic selection looks for a transition from dark to illuminated on a
+slender blue wicket with pink LEDs. It requires two distinct pictures on
+each side of that transition. The detected white line is used only to frame
+the crease area. The software does not verify bail removal, identify the bat
+tip or determine ground contact. The decision stays null and the card reads
+**INCONCLUSIVE** until a reviewer supplies a call. Check the original frames
+for grounding, the correct runner and a fair break.
+
+For ordinary stumps, missed flashes or difficult angles, set `--break-frame`
+manually. Optional `--wicket-box X Y W H` and `--crease-point X Y` use original
+pixels measured from the top left at that frame. If either view cannot be
+located, the replay retains the full picture. For example, to reproduce
+the framing on the sample with manual inputs, run
+
+~~~powershell
+python run_auto.py samples/runout-v1.mp4 --review runout --break-frame 83 --wicket-box 814 496 22 226 --crease-point 1269 722
+~~~
+
+After review, append `--runout-decision out` or `--runout-decision not-out`
+to a command with `--break-frame`. These overrides apply to one clip only.
+The lower-level runner accepts the same flags with `--video`.
+
+Outputs are `<clip>_runout_replay.mp4`, `<clip>_runout_freeze.png` and
+`<clip>_runout_bundle.json`. Read `reviews.runout` in the bundle or the
+clip's entry in `results.json`. Use `--check` for JSON only. Exit 0 indicates
+a selected review frame (candidate or reviewed), 2 means no unique event
+was found, and 1 indicates a processing error.
+
 ### Wide Ball and Bowled reviews
 
 Existing commands default to `--review lbw`. Use `--review auto` to add both reviews, or `--review wide` or `--review bowled` to add just one. Both analysis runners accept these flags. They keep the existing LBW calculation, replay, zoom and exit codes. Use a short, continuous delivery filmed behind the bowler. Include the striker's crease, wicket and several frames after the ball passes. The 20.1168 m default remains in effect. Set `--pitch-length` for a measured shorter pitch, including box cricket.
@@ -75,6 +170,47 @@ The bundle and each clip in `results.json` gain three fields. `delivery_evidence
 ~~~powershell
 python run_auto.py samples/wide-v1.mp4 --review wide --wide-profile t20i
 ~~~
+
+### Wide replay
+
+Video runs with `--review wide` or `--review auto` create a separate
+`<clip>_wide_replay.mp4` alongside the existing outputs. Use `--check` on the
+analysis commands to skip encoding. Each 12-second portrait replay starts with
+the original footage. At the crossing it freezes the video and overlays the
+pitch, wickets, guides, ball and review cards in the LBW broadcast style. The
+camera zooms in, moves through the front and overhead views, measures the gap
+and returns to the footage. Only the calibrated view uses the sharp video
+background. The other angles use a reconstruction.
+
+- **Tracked crossing** shows the fitted flight up to the striker's popping crease.
+- **Estimated crossing** draws the red trace from observed ball positions
+  registered to the frozen video frame. That trace fades with the footage.
+  Only the crossing has an estimated 3D position.
+- **Source only** keeps the footage when there is no supported crossing. The
+  replay never invents a ball position or changes the review decision.
+
+The front and overhead views use the same ball centre at the popping crease,
+1.2192 m in front of the striker's stumps. White lines depict pitch markings.
+Dashed yellow lines use the selected review guide and applicable leg marker.
+The edge gap measures the nearest ball edge relative to that reference, in
+centimetres. A positive value indicates clearance. It does not establish a Wide
+on its own. For height reviews, the gap uses the bottom of the ball and upright
+head height. The displayed margins come from the crossing estimate and do not
+include uncertainty in batter measurements. Blue and green leg shapes show
+approximate lateral spans at delivery and crossing. Missing spans are omitted.
+
+To render a new replay from a checked bundle without repeating ball detection,
+run the following command using the original single-delivery video.
+
+~~~powershell
+python review_bundle.py --video delivery.mp4 --bundle delivery_bundle.json --review wide --wide-pose-model downloads/yolov8n-pose.pt --width 720
+~~~
+
+Use `--no-wide-replay` on the saved-bundle command for just the report and stills.
+See `reviews.wide.replay` for mode, clip-local crossing frame and output path.
+An optional encoding failure is reported in `reviews.wide.replay_error`.
+
+### Wide profiles
 
 | `--wide-profile` | Leg-side interpretation | Fast short deliveries allowed per over |
 |---|---|---|

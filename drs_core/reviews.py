@@ -23,8 +23,17 @@ class ReviewFacts:
 def add_delivery_args(parser, *, saved=False):
     add_wide_args(parser)
     parser.add_argument("--review", dest="review_mode", default="auto" if saved else "lbw",
-                        choices=("wide", "bowled", "auto") if saved else ("lbw", "wide", "bowled", "auto"),
-                        help="Select Wide, Bowled or both (auto). LBW stays separate.")
+                        choices=("wide", "bowled", "auto") if saved else ("lbw", "wide", "bowled", "auto", "runout"),
+                        help="Auto adds Wide and Bowled to LBW. Runout is a separate side-on review." if not saved
+                        else "Select Wide, Bowled or both (auto).")
+    if not saved:
+        parser.add_argument("--break-frame", type=int, help="Reviewed wicket break, zero-based source frame")
+        parser.add_argument("--wicket-box", type=int, nargs=4, metavar=("X","Y","W","H"),
+                            help="Side-on wicket rectangle in source pixels at the break")
+        parser.add_argument("--crease-point", type=int, nargs=2, metavar=("X","Y"),
+                            help="Centre of the crease close-up in source pixels at the break")
+        parser.add_argument("--runout-decision", choices=("out", "not-out"),
+                            help="Reviewer's final call, requires --break-frame")
     parser.add_argument("--wide-guide-m", type=float, default=.89,
                         help="Lateral screening guide from middle stump in metres, either side")
     parser.add_argument("--wide-reach", choices=("unknown", "beyond", "within"), default="unknown",
@@ -35,6 +44,12 @@ def add_delivery_args(parser, *, saved=False):
 
 def validate_delivery_args(parser, args):
     validate_wide_args(parser, args)
+    if any(getattr(args, k, None) is not None for k in
+           ("break_frame", "wicket_box", "crease_point", "runout_decision")):
+        if args.review_mode != "runout":
+            parser.error("Run-out options require --review runout")
+        if args.break_frame is None or args.break_frame < 0:
+            parser.error("Supply a non-negative --break-frame for reviewed run-out inputs")
     if not WICKET_OUTER_HALF_W < args.wide_guide_m < float("inf"):
         parser.error("Wide guide must be finite and outside the wicket")
     if args.wide_reach == "beyond" and args.wicket_event == "delivered-ball":

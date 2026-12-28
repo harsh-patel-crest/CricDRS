@@ -36,6 +36,9 @@ def advice(stage):
 
 def assess(video, directory, args):
     stem = video.stem
+    if getattr(args, "review_mode", "lbw") == "runout":
+        from drs_core.runout import review_clip
+        return review_clip(video, directory, stem, args)
     result = {"video": str(video), "folder": str(directory), "drs": "ERROR", "zoom": "ERROR"}
     bundle = directory / f"{stem}_bundle.json"
     models = args.model_dir
@@ -184,7 +187,7 @@ def main(argv=None):
     add_device_argument(parser)
     parser.add_argument("--project-estimated", action=argparse.BooleanOptionalAction, default=True,
                         help="Draw supported illustrative projections on short 3D tracks")
-    parser.add_argument("--width", type=int, default=720)
+    parser.add_argument("--width", type=int, default=720, help="Short edge in pixels (height for Run Out)")
     args = parser.parse_args(argv)
     validate_delivery_args(parser, args)
     if args.capture_fps is not None and not 0 < args.capture_fps < float("inf"):
@@ -192,7 +195,7 @@ def main(argv=None):
     if not 0 < args.pitch_length < float("inf") or args.width < 180 or args.width % 18:
         parser.error("Use a positive pitch length and a width divisible by 18 of at least 180.")
     clips = inputs(args.source.resolve())
-    if len(clips)>1 and (args.wide_passed or args.wide_body_contact or args.release_legs_m
+    if len(clips)>1 and (args.break_frame is not None or args.wide_passed or args.wide_body_contact or args.release_legs_m
                          or args.crossing_legs_m or args.wide_release_frame is not None
                          or args.short_balls_before is not None or args.batter_height_m or args.shoulder_height_m
                          or args.wide_reach != "unknown" or args.wicket_event != "unknown"
@@ -214,6 +217,8 @@ def main(argv=None):
         report.write_text(json.dumps(dict(check_only=args.check, batter_hand=args.batter_hand,
                                           pitch_length_m=args.pitch_length, clips=results),
                                      indent=2,allow_nan=False), encoding="utf8")
+        if args.review_mode == "runout":
+            continue
         print(f"[Result] {video.name} | DRS {result['drs']} | Zoom {result['zoom']}",flush=True)
         if "lbw" in result:
             print("LBW", result["lbw"]["decision"] or "NO CALL", " | ".join(result["lbw"]["reasons"]))
@@ -226,6 +231,10 @@ def main(argv=None):
             if key in result:
                 print(result[key])
     print(f"\nReport saved in {report}")
+    if args.review_mode == "runout":
+        from drs_core.runout import exit_code
+        codes = [exit_code(result) for result in results]
+        return 1 if 1 in codes else max(codes)
     if any("ERROR" in (r["drs"],r["zoom"]) for r in results):
         return 1
     return 0 if all(r["drs"] in ("TRACKED","RECOVERED") and r["zoom"]=="READY" for r in results) else 2
