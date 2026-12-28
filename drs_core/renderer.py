@@ -152,6 +152,11 @@ def render_diagnostics_figure(
 
 def render_3d_studio_html(drs: dict, cal: dict, out_html_path: str):
     """Generate a CDN-backed interactive Three.js 3D DRS Replay Studio."""
+    from .replay_review import replay_review
+    review = replay_review(drs,cal)
+    drs = dict(drs, verdict=review.cards, r_impact=None if review.marker is None else review.marker.tolist(),
+               curves_3d=dict(drs["curves_3d"], post_to_impact=review.post.tolist(),
+                              projected_to_stumps=review.future.tolist()))
     bundle = {
         "pitch_length": cal.get("pitch_length_m", DEFAULT_PITCH_LENGTH),
         "stump_height": STUMP_HEIGHT,
@@ -207,7 +212,7 @@ def render_3d_studio_html(drs: dict, cal: dict, out_html_path: str):
   <div class="v-row"><span>IMPACT</span><span class="badge" id="b-imp">--</span></div>
   <div class="v-row"><span>WICKETS</span><span class="badge" id="b-wkt">--</span></div>
   <div style="border-top:1px solid #334155;margin-top:10px;padding-top:8px;display:flex;justify-content:space-between;align-items:center;">
-    <span style="font-size:12px;color:#94a3b8;" id="v-prob">--</span>
+    <span>MODEL CALL</span>
     <span class="badge" id="b-dec">--</span>
   </div>
 </div>
@@ -230,7 +235,7 @@ const L = DATA.pitch_length;
 function badgeCls(txt) {{
   const u = txt.toUpperCase();
   if (u === 'OUT' || u === 'HITTING' || u === 'IN LINE') return 'badge b-red';
-  if (u.includes('UMPIRE')) return 'badge b-amb';
+  if (u.includes('UMPIRE') || u === 'NO CALL' || u === 'UNKNOWN' || u === 'OUTSIDE') return 'badge b-amb';
   return 'badge b-grn';
 }}
 document.getElementById('sub-meta').textContent = `RK4 Drag Fit • ${{D.n_pre_inliers}} pre + ${{D.n_post_inliers}} post inliers • RMSE ${{D.rmse_px.toFixed(2)}} px`;
@@ -241,8 +246,6 @@ document.getElementById('v-title').textContent = `MODEL ESTIMATE (${{D.batter_ha
 for (const [id, val] of [['b-pitch', D.verdict.pitching], ['b-imp', D.verdict.impact], ['b-wkt', D.verdict.wickets], ['b-dec', D.verdict.decision]]) {{
   const el = document.getElementById(id); el.textContent = val; el.className = badgeCls(id === 'b-pitch' && val === 'OUTSIDE OFF' ? 'IN LINE' : val);
 }}
-document.getElementById('v-prob').textContent = `Hit Prob: ${{D.uncertainty.prob_hitting_pct.toFixed(0)}}% (±${{(D.uncertainty.stumps_sigma_x_m*100).toFixed(1)}}cm)`;
-
 // World mapping: Cricket (X, Y, Z) -> Three.js (X, Z, -Y)
 const to3 = (p) => new THREE.Vector3(p[0], p[2], -p[1]);
 
@@ -305,17 +308,8 @@ function addMarker(p, col, r=0.055) {{
   m.position.copy(to3(p)); scene.add(m);
 }}
 addMarker(D.r_bounce, 0x2dd4bf, 0.05);
-addMarker(D.r_impact, 0xfbbf24, 0.055);
+if (D.r_impact) addMarker(D.r_impact, 0xfbbf24, 0.055);
 addMarker(D.r_stumps, 0xef4444, DATA.ball_radius * 1.15);
-
-// 1-sigma uncertainty ring at stump plane
-const uPts = [];
-const sx = D.uncertainty.stumps_sigma_x_m, sz = D.uncertainty.stumps_sigma_z_m;
-for (let i = 0; i <= 48; i++) {{
-  const a = (i / 48) * Math.PI * 2;
-  uPts.push(to3([D.r_stumps[0] + sx * Math.cos(a), L, D.r_stumps[2] + sz * Math.sin(a)]));
-}}
-scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(uPts), new THREE.LineBasicMaterial({{ color: 0xfb7185 }})));
 
 // Animated Ball
 const fullPts = [...D.curves_3d.pre_bounce, ...D.curves_3d.post_to_impact, ...D.curves_3d.projected_to_stumps].map(to3);

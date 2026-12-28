@@ -250,7 +250,7 @@ def _options(far, corners, pts, conf, world, length, prefer):
     return options[::-1] if prefer else options
 
 
-def _fit(obj, image, shape, length, locked_f=None):
+def _fit(obj, image, shape, length, locked_f=None, weights=None, directions=()):
     """Perspective pose with square pixels, centred principal point and no distortion."""
     h,w = shape[:2]
     span = max(h,w)
@@ -269,11 +269,30 @@ def _fit(obj, image, shape, length, locked_f=None):
         xy = cv2.projectPoints(obj,params[:3],params[3:6],matrix(f),None)[0][:,0]
         return (xy-image).ravel()
 
+    def objective(params):
+        residuals = residual(params)
+        if weights is None:
+            return residuals
+        weighted = residuals * np.repeat(np.sqrt(np.clip(weights, .15, 1.)), 2)
+        if not directions:
+            return weighted
+        # A visible return segment constrains its orientation even if its
+        # second intersection is hidden. Only penalize normal displacement.
+        f = locked_f if locked_f is not None else np.exp(params[6])
+        pixels = cv2.projectPoints(line_points, params[:3], params[3:6], matrix(f), None)[0][:, 0]
+        vectors = pixels[1::2]-pixels[::2]
+        return np.r_[weighted, (vectors*normals).sum(axis=1)]
+
+    if directions:
+        line_points = np.vstack([pair for pair, normal in directions])
+        normals = np.array([normal for pair, normal in directions])
+
     guesses = [locked_f] if locked_f is not None else span*np.array([.65,1.6,4.,10.,19.])
     best = None
     for f0 in guesses:
         try:
-            ok,r,t = cv2.solvePnP(obj,image,matrix(f0),None,flags=cv2.SOLVEPNP_ITERATIVE)
+            method = cv2.SOLVEPNP_ITERATIVE if weights is None else cv2.SOLVEPNP_SQPNP
+            ok,r,t = cv2.solvePnP(obj,image,matrix(f0),None,flags=method)
         except cv2.error:
             continue
         if not ok:
@@ -286,7 +305,11 @@ def _fit(obj, image, shape, length, locked_f=None):
             best = cost,params
     if best is None:
         return None
-    sol = least_squares(residual,best[1],x_scale="jac",max_nfev=120)
+    try:
+        sol = least_squares(objective, best[1], x_scale="jac", max_nfev=120,
+                            loss="linear" if weights is None else "soft_l1", f_scale=2.)
+    except (ValueError, FloatingPointError, cv2.error):
+        return None
     if not sol.success or not np.isfinite(sol.x).all():
         return None
     f = float(locked_f if locked_f is not None else np.exp(sol.x[6]))
@@ -297,9 +320,11 @@ def _fit(obj, image, shape, length, locked_f=None):
     if not (lo < f < hi and -175 < eye[1] < -.4 and .35 < eye[2] < 45
             and abs(eye[0]) < 12 and np.min(obj @ R[2]+t[2]) > .4 and R[0,0] > .85):
         return None
-    errors = np.linalg.norm(sol.fun.reshape(-1,2),axis=1)
+    errors = np.linalg.norm(residual(sol.x).reshape(-1,2),axis=1)
     rmse = float(np.sqrt(np.mean(errors**2)))
     if rmse > max(2.,.0025*span) or errors.max() > max(4.,.005*span):
+        return None
+    if directions and np.max(np.abs(sol.fun[2*len(obj):])) > max(3., .003*span):
         return None
     K = matrix(f)
     xy = cv2.projectPoints(icc_stump_world_points(length),r,t,K,None)[0][:,0]
@@ -346,15 +371,13 @@ def calibration_preview(frames,cal,destination):
     scale = max(.5,frame.shape[1]/720)
     cyan,gold,dark = (211,248,37),(64,196,255),(29,21,12)
     for far,end in ((True,"batter"),(False,"bowler")):
-        if k["sources"][end] != "creases":
-            continue
         y = cal["pitch_length_m"] if far else 0.
-        pts = k["landmarks_2d"][np.abs(k["landmarks_3d"][:,1]-y) < 1.25]
-        if len(pts) != 4:
-            continue
-        pts = np.rint(pts).astype(np.int32)
-        for color,thickness in ((dark,4),(cyan,2)):
-            cv2.polylines(frame,[pts[[0,1,3,2]]],True,color, max(1,round(scale*thickness)),cv2.LINE_AA)
+        mask = np.abs(k["landmarks_3d"][:,1]-y) < 1.25
+        pts = np.rint(k["landmarks_2d"][mask]).astype(np.int32)
+        if k["sources"][end] == "creases" and len(pts) == 4:
+            for color, thickness in ((dark, 4), (cyan, 2)):
+                cv2.polylines(frame, [pts[[0,1,3,2]]], True, color,
+                              max(1, round(scale*thickness)), cv2.LINE_AA)
         for p in pts:
             for color,radius in ((dark,9),(cyan,6)):
                 cv2.circle(frame,tuple(p),round(radius*scale),color,-1,cv2.LINE_AA)
@@ -368,9 +391,9 @@ def calibration_preview(frames,cal,destination):
                     cv2.line(frame,u,v,color,max(1,round(scale*size)),cv2.LINE_AA)
     h,w = frame.shape[:2]
     sheet = cv2.copyMakeBorder(frame,round(70*scale),round(80*scale),0,0,cv2.BORDER_CONSTANT,value=dark)
-    for line,pos,color in [(f"CREASE CALIBRATION     /     FRAME {i}     /     {k['rmse_px']:.2f} px RMSE",44,(250,250,250)),
-                           ("Cyan    Detected crease intersections",103+h/scale,cyan),
-                           ("Gold    Inferred wicket positions",134+h/scale,gold)]:
+    for line,pos,color in [(f"CAMERA CALIBRATION     /     FRAME {i}     /     {k['rmse_px']:.2f} px RMSE",44,(250,250,250)),
+                           ("Cyan    Landmarks used in fit",103+h/scale,cyan),
+                           ("Gold    Projected wickets",134+h/scale,gold)]:
         cv2.putText(sheet,line,(round(25*scale),round(pos*scale)),cv2.FONT_HERSHEY_SIMPLEX,
                     .72*scale,color,max(1,round(2*scale)),cv2.LINE_AA)
     if not cv2.imwrite(str(destination),sheet):

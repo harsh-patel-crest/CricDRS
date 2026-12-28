@@ -44,31 +44,47 @@ def stabilize(chain, cal):
     return np.array(xy),ref
 
 
-def turns(chain,cal,timing,length):
+def turns(chain,cal,timing,length, *, bracket=None, outgoing=2):
     """Locate a sub-frame change in velocity with a shared position at the join."""
+    if outgoing not in (2, 4):
+        raise ValueError("Expected two or four outgoing observations")
     xy,ref = stabilize(chain,cal)
     if xy is None:
         return
     times = timing["t_true"][[p["frame"] for p in chain]]
-    for split in range(5,len(chain)-1):
+    for split in range(5,len(chain)-outgoing+1):
+        if bracket is not None and split != bracket:
+            continue
         lo = max(0,split-8)
-        hi = split+2
+        hi = split+outgoing
         ts = times[lo:hi]
-        if np.max(np.diff(ts)) > MAX_OBSERVATION_GAP+1e-6 or ts[-3]-ts[0] < .09:
+        edge = split-lo
+        gaps = np.diff(ts)
+        if bracket is not None:
+            # Only the interval straddling a hidden bounce may be longer.
+            # Require a continuous three-detection departure in the caller.
+            if gaps[edge-1] > min(.14, 3.1/timing["effective_fps"])+1e-6:
+                continue
+            gaps = np.delete(gaps,edge-1)
+        if np.max(gaps) > MAX_OBSERVATION_GAP+1e-6 or ts[edge-1]-ts[0] < .09:
             continue
         pos = xy[lo:hi]
         # Fit the last part of the incoming arc and the first outgoing
         # segment. A quadratic absorbs gravity even for a nearly flat image arc.
         best = None
-        for hit in np.linspace(ts[-3],ts[-2],17):
+        for hit in np.linspace(ts[edge-1],ts[edge],17):
             t = ts-hit
             A = np.column_stack([np.ones(len(t)),t,np.minimum(t,0.)**2,np.maximum(t,0.)])
+            if outgoing >= 4:
+                A = np.column_stack([A,np.maximum(t,0.)**2])
             beta = np.linalg.lstsq(A,pos,rcond=None)[0]
             rms = float(np.sqrt(np.mean(np.sum((pos-A@beta)**2,axis=1))))
             if best is None or rms < best[0]:
                 best = rms,hit,beta
         error,hit,coeff = best
-        pixel,velocity,_,change = coeff
+        if bracket is not None and max(hit-ts[edge-1],ts[edge]-hit) > MAX_OBSERVATION_GAP+1e-6:
+            continue
+        pixel,velocity,_,change = coeff[:4]
         q = np.linalg.solve(ref,np.r_[pixel,1.])
         if q[2] <= 0:
             continue
@@ -150,7 +166,11 @@ def fit_elevated(first,cal,timing,solver):
         chains = [trim_chain_tail(chain,times) for chain in chains]
     hypotheses = []
     for chain in chains:
-        for split,hit,rb,error in turns(chain,cal,timing,solver.pitch_length_m):
+        # A longer departure also estimates outgoing curvature. Retain the
+        # two-point seed for occluded deliveries and early interceptions.
+        seeds = [turn for count in (2,4) for turn in
+                 turns(chain,cal,timing,solver.pitch_length_m,outgoing=count)]
+        for split,hit,rb,error in seeds:
             # A false early split often fits just two outgoing observations.
             # Check the next point independently when the track continues.
             if split+2 < len(chain):
@@ -169,18 +189,24 @@ def fit_elevated(first,cal,timing,solver):
                     start = j
             if split-start >= 5:
                 hypotheses.append((error-.4*min(12,split-start),chain,start,split,hit,rb))
-    best,score = None,-np.inf
+    ranked = []
     for penalty,chain,start,split,hit,rb in sorted(hypotheses,key=lambda h:h[0])[:5]:
+        if any(abs(hit-p["observed_turn"])*timing["effective_fps"] < .04
+               and np.linalg.norm(rb-p["bounce_anchor"]) < .04
+               and p["full_chain"][0] is chain[start] for _,p in ranked):
+            continue
         for j in range(start,min(start+4,split-4)):
             fit = anchored_fit(chain[j:split],hit,rb,cal,timing,solver)
             if fit is None:
                 continue
             quality = len(fit["pre_inliers"])-fit["rmse_px"]-penalty
-            if quality > score:
-                best,score = dict(fit,full_chain=chain[j:]),quality
+            ranked.append((quality,dict(fit,full_chain=chain[j:])))
             break
-    if best is None:
+    if not ranked:
         raise TrackingUnavailable("No supported elevated-view bounce and incoming trajectory")
+    ranked.sort(key=lambda entry: -entry[0])
+    best = ranked[0][1]
+    best["alternatives"] = [p for _,p in ranked[1:3]]
     return best
 
 

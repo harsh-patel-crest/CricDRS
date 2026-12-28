@@ -6,7 +6,10 @@ from tempfile import mkdtemp
 
 import run_drs_poc
 import run_zoom
+from drs_core.inference import add_device_argument, InferenceError
+from drs_core.lbw import add_review_args
 from drs_core.metrology import DEFAULT_PITCH_LENGTH
+from drs_core.lens import source_pixels
 
 EXTENSIONS = {".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm"}
 
@@ -23,7 +26,7 @@ def inputs(path):
 def advice(stage):
     return {
         "decode": "Use a decodable, constant-frame-rate clip with one delivery.",
-        "calibration": "Keep both ends in view, including stumps or both crease intersections on each side. Avoid cuts and changing zoom.",
+        "calibration": "Include identifiable stumps or crease markings at each end during a continuous shot. Avoid cuts and changing zoom.",
         "incoming flight": "Include release through bounce and a few clear frames after it. Use the original recording if possible.",
         "post-bounce flight": "Keep the ball visible from bounce to the batter. A 2D trail cannot establish impact.",
         "ball detection": "Check the local ball model and use a clear full-resolution delivery.",
@@ -41,10 +44,18 @@ def assess(video, directory, args):
         result["reason"] = "Missing model files " + ", ".join(missing)
         result["advice"] = "Select the folder containing the checkpoints with --model-dir."
         return result
-    command = ["--video", str(video), "--out-dir", str(directory), "--cal-model", str(cal),
-               "--ball-model", str(ball), "--batter-hand", args.batter_hand,
+    device = getattr(args, "device", "auto")
+    command = ["--device", device, "--video", str(video), "--out-dir", str(directory), "--cal-model", str(cal),
+               "--ball-model", str(ball),
                "--pitch-length", str(args.pitch_length), "--save-calibration",
-               "--allow-estimated", "--width", str(args.width)]
+               "--allow-estimated", "--width", str(args.width), "--lens", args.lens]
+    if args.batter_hand:
+        command += ["--batter-hand", args.batter_hand]
+    for key in ("delivery","shot","first_contact","contact_frame","capture_fps"):
+        if getattr(args,key,None) is not None:
+            command += ["--"+key.replace("_","-"),str(getattr(args,key))]
+    if getattr(args,"project_estimated",False):
+        command.append("--project-estimated")
     if args.check:
         command.append("--check")
     else:
@@ -53,6 +64,22 @@ def assess(video, directory, args):
         run_drs_poc.main(command)
         data = json.loads(bundle.read_text(encoding="utf8"))
         info = data["recovery"]
+        if "replay" in info:
+            result["replay"] = info["replay"]
+        if "inference" in info:
+            result["inference"] = info["inference"]
+        if "lbw" in data:
+            result["lbw"] = data["lbw"]
+            flight = data.get("drs") or info.get("estimate") or {}
+            result["contact"] = flight.get("contact")
+            for key in ("bounce_review","projection_check"):
+                if key in flight:
+                    result[key] = flight[key]
+        result["lens"] = info.get("lens")
+        if "lens_retry" in info:
+            result["lens_retry"] = info["lens_retry"]
+        if "bounce_recovery" in info:
+            result["bounce_recovery"] = info["bounce_recovery"]
         if "measured_frames" in info:
             result["measured_frames"] = info["measured_frames"]
             result["tracked_frames"] = len(info.get("tracked_from", {}))
@@ -61,26 +88,59 @@ def assess(video, directory, args):
             if alignment.is_file():
                 result["alignment_replay"] = str(alignment)
         result.update(drs=data["tracking_result"], stage=info["stage"])
-        for key in ("total_frames","duplicates","effective_fps","width","height","valid_frames",
-                    "camera_profile","median_rmse_px","candidate_frames","initial_bounce_frame"):
+        for key in ("calibration_quality","total_frames","duplicates","effective_fps","width","height","valid_frames",
+                    "camera_profile","median_rmse_px","candidate_frames","initial_bounce_frame",
+                    "cadence","bounce_trials"):
             if key in info:
                 result[key] = info[key]
         if data.get("drs"):
             result["impact_frame"] = data["drs"]["impact_frame"]
         else:
             result.update(reason=info["failure"], advice=advice(info["stage"]))
+            estimate = info.get("estimate", {})
+            if "curves_3d" in estimate:
+                result.update(incoming_count=estimate["incoming_count"],
+                              outgoing_count=estimate["outgoing_count"])
+                if not args.check:
+                    result["estimated_3d"] = str(directory / f"{stem}_estimated_3d.mp4")
+    except InferenceError as exc:
+        result.update(reason=str(exc), zoom="UNAVAILABLE")
+        return result
     except Exception as exc:
         # Isolate a faulty codec, model, or renderer from other files in a batch.
         result.update(reason=f"{type(exc).__name__} {exc}", advice=advice("error"))
 
-    zoom = ["--video", str(video), "--model-dir", str(models), "--pitch-length", str(args.pitch_length),
+    zoom = ["--device", device, "--video", str(video), "--model-dir", str(models), "--pitch-length", str(args.pitch_length),
             "--output", str(directory / f"{stem}_zoom.mp4")]
+    image_only = False
     if result["drs"] in ("TRACKED","RECOVERED"):
         zoom += ["--bundle", str(bundle)]
+    elif result["drs"] == "ESTIMATED" and result.get("replay", {}).get("contact_m") is not None:
+        i = result["replay"]["freeze_frame"]
+        row = next(r for r in result["contact"]["window"] if r["frame"] == i)
+        w,h = info["width"],info["height"]
+        x,y = source_pixels(row["projected_pixel"], info.get("lens"), w, h)
+        if 0 <= x < w and 0 <= y < h:
+            zoom += ["--impact-frame", str(i), "--center", str(x), str(y)]
+            image_only = True
+    elif result["drs"] == "ESTIMATED" and "detector_gap" in info.get("estimate", {}):
+        # Review timing only. Never feed an estimated path into the DRS renderer.
+        path = info["estimate"]
+        end = path["points"][-1]
+        w,h = info["width"],info["height"]
+        x,y = source_pixels([end["u"],end["v"]], info.get("lens"), w, h)
+        if 0 <= x < w and 0 <= y < h:
+            zoom += ["--impact-frame", str(end["frame"]), "--center", str(x), str(y)]
+            image_only = True
+            result.update(image_turn_frame=path["image_turn_frame"], detector_gap=path["detector_gap"])
     try:
         target = run_zoom.run(run_zoom.parser().parse_args(zoom), check=args.check)
-        zoom_status = "APPROXIMATE" if target.partial_approach else "READY"
-        result.update(zoom=zoom_status, zoom_frame=int(target.frame), zoom_method=target.method)
+        zoom_status = "APPROXIMATE" if image_only or target.partial_approach else "READY"
+        method = target.method
+        if image_only:
+            method = ("estimated deflection" if result.get("replay", {}).get("contact_m") is not None
+                      else "last measured point of 2D path")
+        result.update(zoom=zoom_status, zoom_frame=int(target.frame), zoom_method=method)
     except ValueError as exc:
         result.update(zoom="UNAVAILABLE", zoom_reason=str(exc))
     except Exception as exc:
@@ -92,15 +152,25 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path, help="One video or a directory of individual deliveries")
     parser.add_argument("--check", action="store_true", help="Run inference without encoding MP4s")
+    parser.add_argument("--lens", default="auto", help="auto, off, or a matching lens profile JSON")
     parser.add_argument("--out-dir", type=Path, default=Path("output"))
     parser.add_argument("--model-dir", type=Path, default=Path(__file__).resolve().parent/"downloads")
     parser.add_argument("--pitch-length", type=float, default=DEFAULT_PITCH_LENGTH)
-    parser.add_argument("--batter-hand", choices=("RHB","LHB"), default="RHB")
+    parser.add_argument("--batter-hand", choices=("RHB","LHB"))
+    add_review_args(parser)
+    add_device_argument(parser)
+    parser.add_argument("--project-estimated", action=argparse.BooleanOptionalAction, default=True,
+                        help="Draw supported illustrative projections on short 3D tracks")
     parser.add_argument("--width", type=int, default=720)
     args = parser.parse_args(argv)
+    if args.capture_fps is not None and not 0 < args.capture_fps < float("inf"):
+        parser.error("--capture-fps must be finite and positive")
     if not 0 < args.pitch_length < float("inf") or args.width < 180 or args.width % 18:
         parser.error("Use a positive pitch length and a width divisible by 18 of at least 180.")
     clips = inputs(args.source.resolve())
+    if len(clips)>1 and (args.contact_frame is not None or args.first_contact!="unknown"
+                         or args.delivery!="unknown" or args.shot!="unknown"):
+        parser.error("Apply reviewed facts to a single delivery")
     if not clips:
         parser.error("No input videos found. Supply a file or a folder containing delivery clips.")
     args.out_dir.mkdir(parents=True,exist_ok=True)
@@ -117,11 +187,13 @@ def main(argv=None):
                                           pitch_length_m=args.pitch_length, clips=results),
                                      indent=2,allow_nan=False), encoding="utf8")
         print(f"[Result] {video.name} | DRS {result['drs']} | Zoom {result['zoom']}",flush=True)
+        if "lbw" in result:
+            print("LBW", result["lbw"]["decision"] or "NO CALL", " | ".join(result["lbw"]["reasons"]))
         if "camera_profile" in result:
             print(f"Camera {result['camera_profile']} | supported poses {result['valid_frames']}/{result['total_frames']} | "
                   f"median error {result['median_rmse_px']:.2f} px")
         if result["zoom"] == "APPROXIMATE":
-            print("The zoom follows batting movement after a partial approach. Contact is unconfirmed.")
+            print("Approximate zoom timing. Contact is unconfirmed.")
         for key in ("reason","advice","zoom_reason"):
             if key in result:
                 print(result[key])

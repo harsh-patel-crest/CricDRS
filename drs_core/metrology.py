@@ -209,6 +209,14 @@ class StumpMetrology:
         stump visibility gating, behind-the-bowler PnP initialization, and soft_l1 LM.
         """
         mask = confs >= min_conf
+        if getattr(self, "require_vertical", False):
+            # A distant player's feet can produce three confident bases.
+            # Require a measured upright at each end on wide-angle retries.
+            for end, points in zip(confs.reshape(2,3,2), pts_2d.reshape(2,3,2,2)):
+                dx, dy = (points[:,0] - points[:,1]).T
+                upright = (dy >= 5.) & (np.abs(dx) <= .5*dy)
+                if not np.any((np.min(end,axis=1) >= .35) & upright):
+                    raise ValueError("No complete stump on one end of the wide-angle view")
         n_far = int(mask[:6].sum())
         n_near = int(mask[6:].sum())
         n_far_hi = int((confs[:6] >= 0.35).sum())
@@ -462,7 +470,7 @@ class StumpMetrology:
             if primary.keys() <= retry.keys():
                 locked_kfs = retry
 
-        from .pose_tracking import extend_poses, strong_measurement
+        from .pose_tracking import strong_measurement
         minimum = 3 if any("sources" in k for k in locked_kfs.values()) else 2
         sparse = len(locked_kfs) < minimum
         if sparse and recover_sparse and keyframe_step > 1:
@@ -475,6 +483,46 @@ class StumpMetrology:
                 locked_kfs = {i:s for i,s in locked_kfs.items() if strong_measurement(s,max(H,W))}
             if not recover_sparse or not locked_kfs:
                 raise TrackingUnavailable("No consistent two-end calibration or reliable isolated measurement")
+        return self._assemble(frames, motion, locked_kfs, fps, keyframe_step, sparse,
+                              kf_indices, primary)
+
+    def calibrate_partial(self, frames, fps, fallback, landmarks, cache):
+        """Dense mixed recovery, reusing any heatmaps from the original passes."""
+        from .landmarks import observe, recover
+        if "motion" not in cache:
+            cache["motion"] = _frame_motion(frames)
+        motion = cache["motion"]
+        models = [self]
+        alternate = Path(fallback) if fallback else self.model_path.with_name("calibrationLarge.tflite")
+        if alternate.is_file() and alternate.resolve() != self.model_path.resolve():
+            models.append(StumpMetrology(str(alternate), self.pitch_length_m))
+        observations = []
+        for i, frame in enumerate(frames):
+            detections = []
+            for model in models:
+                key = (model.model_path, i)
+                if key not in cache:
+                    cache[key] = model.detect_keypoints(frame)
+                detections.append(cache[key])
+            observations.append(observe(frame, i, detections,
+                                        use_paint=landmarks != "stumps"))
+        poses = recover(frames, observations, motion, self.pitch_length_m, fps)
+        if not poses:
+            raise TrackingUnavailable("No stable partial landmark solution")
+        sparse = len(poses) < 2
+        if sparse:
+            single = next(iter(poses.values()))
+            if (len(single["landmark_ids"]) < 7 or single["rmse_px"] > max(1.5, .0018*max(frames[0].shape))):
+                raise TrackingUnavailable("Insufficient support for isolated partial calibration")
+        cal = self._assemble(frames, motion, poses, fps, 1, sparse, range(len(frames)), poses)
+        cal["alignment_only"] = any(s["alignment_only"] for s in poses.values())
+        return cal
+
+    def _assemble(self, frames, motion, locked_kfs, fps, keyframe_step, sparse, kf_indices, primary):
+        from .pose_tracking import extend_poses
+        H, W = frames[0].shape[:2]
+        n = len(frames)
+        tolerance = max(10., .018 * max(W, H))
         kf_ids = sorted(locked_kfs)
         first = locked_kfs[kf_ids[0]]
         K_locked, dist_locked = first["K"], first["dist"]

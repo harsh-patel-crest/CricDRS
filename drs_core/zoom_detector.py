@@ -8,7 +8,10 @@ import json
 import cv2
 import numpy as np
 
+from .inference import InferenceDevice, YoloDetector
+
 from .bundle import check_bundle
+from .lens import source_pixels
 from .metrology import StumpMetrology, STUMP_HEIGHT, DEFAULT_PITCH_LENGTH, _frame_motion
 from .creases import detect_ends, HALF_WIDTH
 from .zoom_motion import pitch_blobs, swing_window
@@ -28,13 +31,15 @@ def from_bundle(path, video, width, height, fps, count):
     cal, drs = data["calibration"], data["drs"]
     if (width, height) != (cal["W"], cal["H"]) or abs(fps-data["timing"]["nominal_fps"]) > .05:
         raise ValueError("Bundle dimensions or frame rate differ from this video")
-    f = drs["impact_frame"]
+    from .replay_review import replay_review
+    review = replay_review(drs,cal)
+    f = review.frame
     if not 0 <= f < count:
         raise ValueError("The video ends before the saved zoom time")
     # Centre between the striker's wicket and the impact line. Keep the bat
     # and both pads in frame even when the estimated ball is wide.
     L = cal["pitch_length_m"]
-    x = float(np.clip(drs["r_impact"][0], -.55, .55))
+    x = float(np.clip(review.marker[0] if review.marker is not None else drs["r_impact"][0], -.55, .55))
     pts = np.array([[0., L, .78], [x, L-1., .65]])
     centers = []
     for i in range(count):
@@ -42,7 +47,7 @@ def from_bundle(path, video, width, height, fps, count):
         xy = cv2.projectPoints(pts, np.array(cal["rvecs"][j], float),
                                np.array(cal["tvecs"][j], float),
                                np.array(cal["K"], float), np.array(cal["dist"], float))[0]
-        centers.append(xy.reshape(-1, 2).mean(axis=0))
+        centers.append(source_pixels(xy.reshape(-1, 2),cal.get("lens"),width,height).mean(axis=0))
     return Target(f, smooth(centers, fps), "saved analysis")
 
 
@@ -162,13 +167,12 @@ def crop_at(frame, base, size, pixels):
                           borderMode=cv2.BORDER_REPLICATE)
 
 
-def collect(video, bases, sizes, fps, weights):
+def collect(video, bases, sizes, fps, weights, runtime=None):
     """Use the existing ball checkpoint on small stabilized crops, at up to 30 Hz."""
     step = max(1, round(fps/30))
     model = None
     if weights:
-        from ultralytics import YOLO
-        model = YOLO(str(weights))
+        model = YoloDetector(str(weights), runtime or InferenceDevice(), "zoom ball")
     rows, motion = [], np.zeros(len(bases))
     batch, ids = [], []
     prev = None
@@ -281,10 +285,9 @@ def approach(rows, motion, fps):
     return frame, "ball approach and estimated arrival"
 
 
-def pose_offset(video, weights, focus, bases, sizes, fps):
+def pose_offset(video, weights, focus, bases, sizes, fps, runtime=None):
     """Refine the horizontal and vertical offset from the far wicket with lower-body keypoints."""
-    from ultralytics import YOLO
-    model = YOLO(str(weights))
+    model = YoloDetector(str(weights), runtime or InferenceDevice(), "zoom pose")
     ids = {focus, max(0, focus-round(.12*fps)), min(len(bases)-1, focus+round(.08*fps))}
     offsets = []
     for i, frame in enumerate(read_frames(video)):
@@ -348,12 +351,15 @@ def elevated_approach(rows, fps, count):
 
 
 def detect(video, count, width, height, fps, calibration, ball, pose,
-           force=False, manual=None, center=None, landmarks="auto", pitch_length=DEFAULT_PITCH_LENGTH):
+           force=False, manual=None, center=None, landmarks="auto", pitch_length=DEFAULT_PITCH_LENGTH,
+           device="auto"):
     if manual is not None and center is not None:
         return Target(manual, np.tile(center, (count, 1)), "manual time and centre")
     if manual is None and not force and not (calibration and ball):
         raise ValueError("Automatic timing needs calibration.tflite and best.pt. "
                          "Use --model-dir or supply --impact-frame.")
+    needs_model = (manual is None and not force) or (center is None and pose)
+    runtime = InferenceDevice(device) if needs_model else None
     bases, sizes, locked = follow_wicket(video, count, width, height, calibration, landmarks, pitch_length)
     partial = False
     if center is not None and not locked:
@@ -365,7 +371,7 @@ def detect(video, count, width, height, fps, calibration, ball, pose,
             raise ValueError("Could not locate the striker's wicket. Use --force-zoom or manual controls.")
         # Forced mode skips expensive ball inference. Estimate timing from
         # stabilized swing activity when the caller explicitly requests a zoom.
-        rows, motion = collect(video, bases, sizes, fps, None if force else ball)
+        rows, motion = collect(video, bases, sizes, fps, None if force else ball, runtime)
         if force:
             activity = smooth(motion[:, None], fps)[:, 0]
             impact = int(np.argmax(activity)) if activity.max() > .008 else count//2
@@ -386,7 +392,7 @@ def detect(video, count, width, height, fps, calibration, ball, pose,
     else:
         offset = np.array([0., -.95])
         if pose:
-            offset = pose_offset(video, pose, impact, bases, sizes, fps)
+            offset = pose_offset(video, pose, impact, bases, sizes, fps, runtime)
         centers = smooth(bases + sizes[:, None] * offset, fps)
         if not locked:
             method += ", approximate framing"

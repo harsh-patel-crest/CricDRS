@@ -39,7 +39,7 @@ def trail(image, i, points, motion, scale):
             continue
         center = tuple(np.rint(xy[0]*scale).astype(int))
         forecast = p["source"] == "prediction"
-        color = GOLD if forecast else TEAL
+        color = GOLD if forecast else (BLUE if p["source"] == "arc_motion" else TEAL)
         if previous is not None and not forecast:
             cv2.line(image, previous, center, INK, 5, cv2.LINE_AA)
             cv2.line(image, previous, center, color, 2, cv2.LINE_AA)
@@ -71,6 +71,8 @@ def draw_calibration(image, cal, i, scale):
     for a,b in zip(stumps[::2],stumps[1::2]):
         cv2.line(overlay,a,b,GOLD,2,cv2.LINE_AA)
     cv2.addWeighted(overlay,.82,image,.18,0.,image)
+    if "reference_offset" in cal:
+        return f"Verified source frame {i+cal['reference_offset']}"
     if i in cal["keyframes"]:
         return "Measured"
     if i in cal["tracked_from"]:
@@ -81,14 +83,14 @@ def draw_calibration(image, cal, i, scale):
 def render_review(frames, fps, cal, report, result, path, fit=None, estimate=False, calibration=False):
     """Show measured pixels and search areas. Never feed this video back to tracking."""
     searches = report.get("first_search", {}).get("search", []) + report.get("search", [])
-    rows = {r["frame"]: r for r in searches}
+    rows = {r["frame"]: r for r in searches + report.get("turn_search", [])}
     accepted = {p["frame"]:p for p in fit["inliers"]} if fit else {}
     points = report.get("estimate", {}).get("points", [])
     indices = [p["frame"] for p in points] if estimate else list(rows) + list(accepted)
     first = max(0, min(indices)-round(.22*fps)) if indices else 0
     last = min(len(frames)-1, max(indices)+round(.12*fps)) if indices else len(frames)-1
     if estimate:
-        last = points[-1]["frame"]
+        last = min(len(frames)-1,points[-1]["frame"]+round(.12*fps))
     h,w = frames[0].shape[:2]
     scale = min(720/w, 1000/h)
     W,H = 2*round(w*scale/2), 2*round(h*scale/2)
@@ -100,6 +102,8 @@ def render_review(frames, fps, cal, report, result, path, fit=None, estimate=Fal
         "Blue  search     White  original     Gold  retry     Teal  fit" if rows else
         ("Teal  accepted observations   /   No crop retry" if fit else
          report.get("failure", "No reliable track").split(" | ")[0]))
+    if estimate and "detector_gap" in report["estimate"]:
+        caption = "Teal  detector     Blue  measured motion     No contact call"
     if calibration:
         first, last = 0, len(frames)-1
         title = "CAMERA ALIGNMENT   /   NO VERDICT"

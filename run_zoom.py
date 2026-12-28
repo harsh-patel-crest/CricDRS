@@ -7,6 +7,7 @@ import cv2
 import numpy as np
 
 from drs_core.metrology import DEFAULT_PITCH_LENGTH
+from drs_core.inference import add_device_argument
 from drs_core.zoom_detector import detect, find_model, from_bundle
 from drs_core.zoom_renderer import Clock, render, visible_after
 
@@ -35,6 +36,7 @@ def parser():
     ap.add_argument("--cal-model", type=Path)
     ap.add_argument("--ball-model", type=Path)
     ap.add_argument("--pose-model", type=Path)
+    add_device_argument(ap)
     return ap
 
 
@@ -84,7 +86,7 @@ def run(args, check=False):
         target = detect(video, n, w, h, fps,
                         model(args.cal_model, "calibration.tflite"), model(args.ball_model, "best.pt"),
                         model(args.pose_model, "yolov8n-pose.pt"), args.force_zoom, manual, args.center,
-                        args.landmarks, args.pitch_length)
+                        args.landmarks, args.pitch_length, getattr(args, "device", "auto"))
     if not np.isfinite(target.centers).all():
         raise ValueError("Non-finite zoom coordinates.")
     i = target.frame

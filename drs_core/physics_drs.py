@@ -51,6 +51,19 @@ def tracking_issues(drs, cal):
            and 0 <= d["err_px"] <= 7.}
     if len(pre) < 5:
         reasons.append("Fewer than five reliable pre-bounce observations")
+    if "recovered_bracket" in drs or any(d["source"] == "incoming_motion" for d in drs["inliers"]):
+        anchors = {d["frame"]:d for d in drs["inliers"] if d["phase"] == "pre"
+                   and start <= d["frame"] <= end and d["source"] in DETECTOR_SOURCES
+                   and d["t_true"] in pre and 0 <= d["err_px"] <= 7.}
+        if len({d["t_true"] for d in anchors.values()}) < 5:
+            reasons.append("Insufficient detector evidence before recovered bounce")
+        for d in drs["inliers"]:
+            if d["source"] == "incoming_motion":
+                a,b = d.get("bracket",(-1,-1))
+                if (a not in anchors or b not in anchors or d["phase"] != "pre" or not a < d["frame"] < b
+                        or not anchors[a]["t_true"] < d["t_true"] < anchors[b]["t_true"]
+                        or anchors[b]["t_true"]-anchors[a]["t_true"] > .14):
+                    reasons.append("Incoming motion lacks flanking detector support")
     post = {d["frame"]: d for d in drs["inliers"]
             if d["phase"] == "post" and d["t_true"] > drs["t_bounce_abs"]
             and start <= d["frame"] <= end and 0 <= d["err_px"] <= 7.}
@@ -58,6 +71,14 @@ def tracking_issues(drs, cal):
     # run, allowing a single missed frame between successive observations.
     detectors = DETECTOR_SOURCES
     ids = sorted(post)
+    if "recovered_bracket" in drs:
+        left,right = drs["recovered_bracket"]
+        if (left not in anchors or right not in post or left >= right or post[right]["source"] not in detectors
+                or post[right]["t_true"]-anchors[left]["t_true"] > .14+1e-6
+                or post[right]["t_true"]-drs["t_bounce_abs"] > MAX_OBSERVATION_GAP+1e-6
+                or not 0 <= drs["t_bounce_abs"]-anchors[left]["t_true"] <= MAX_OBSERVATION_GAP+1e-6
+                or len({d["t_true"] for d in post.values() if d["source"] in detectors}) < 3):
+            reasons.append("Recovered bounce lacks detector support on both sides")
     if len(ids) < 3:
         reasons.append("Fewer than three reliable post-bounce observations")
     elif not any(c-b <= 2 and b-a <= 2 and
@@ -78,7 +99,7 @@ def tracking_issues(drs, cal):
     return reasons
 
 
-def compute_true_frame_timing(frames: list[np.ndarray], nominal_fps: float) -> dict:
+def compute_true_frame_timing(frames: list[np.ndarray], nominal_fps: float, capture_fps: float | None = None) -> dict:
     """
     Detect exact duplicate frames (e.g. 25fps->30fps 3:2 pulldown) and compute
     true physical timestamps t_true[i] + is_duplicate[i] mask.
@@ -91,20 +112,30 @@ def compute_true_frame_timing(frames: list[np.ndarray], nominal_fps: float) -> d
             is_dup[i] = True
 
     n_unique = int(np.sum(~is_dup))
-    total_dur = (n - 1) / max(1.0, nominal_fps)
-    eff_fps = (n_unique - 1) / max(1e-6, total_dur) if n_unique > 1 else nominal_fps
+    # Capture rate and container playback rate can differ on slow-motion exports.
+    rate = nominal_fps if capture_fps is None else capture_fps
+    if not 0 < rate < np.inf:
+        raise ValueError("Capture FPS must be finite and positive")
+    eff_fps = rate * (n_unique - 1) / (n - 1) if n_unique > 1 else rate
 
-    t_true = np.zeros(n, dtype=np.float64)
-    u_idx = 0
-    for i in range(n):
-        if i > 0 and not is_dup[i]:
-            u_idx += 1
-        t_true[i] = u_idx / eff_fps
+    cadence = None
+    if capture_fps is None and n_unique == n:
+        from .cadence import detect_cadence
+        cadence = detect_cadence(frames)
+    if cadence:
+        pattern = cadence["pattern"]
+        unit = 1. / (eff_fps * float(np.mean(pattern)))
+        t_true = np.r_[0, np.cumsum(np.resize(pattern, n-1))] * unit
+        cadence["intervals_ms"] = [round(1000*unit*p, 4) for p in pattern]
+    else:
+        t_true = (np.arange(n) - np.cumsum(is_dup)) / eff_fps
 
     return {
         "nominal_fps": float(nominal_fps),
+        "capture_fps": float(rate),
         "effective_fps": float(eff_fps),
         "n_duplicates": int(np.sum(is_dup)),
+        "cadence": cadence,
         "is_dup": is_dup,
         "t_true": t_true,
     }
@@ -349,11 +380,13 @@ class RK4DragPhysicsDRS:
         k_d: float = DEFAULT_KD_LEATHER,
         batter_hand: str = "RHB",
         trim_tail: bool = False,
+        contact_frame: int | None = None,
     ):
         self.pitch_length_m = pitch_length_m
         self.k_d = k_d
         self.batter_hand = batter_hand.upper()
         self.trim_tail = trim_tail
+        self.contact_frame = contact_frame
 
     def _fit_pre_subset(
         self,
@@ -518,9 +551,10 @@ class RK4DragPhysicsDRS:
         batter_pad_info: dict | None = None,
         observed_bounce_time: float | None = None,
         recovery_velocity: np.ndarray | None = None,
+        contact_constraint: dict | None = None,
     ) -> dict:
         """
-        Pass 2 Joint Coupled RK4 Drag + Bounce + Dual-Signal Impact Truncation +
+        Pass 2 Joint Coupled RK4 Drag + Bounce + Impact Truncation +
         Handedness-Aware LBW geometry + Symmetric PSD Jacobian Covariance Propagation.
         """
         t_true = timing["t_true"]
@@ -532,6 +566,13 @@ class RK4DragPhysicsDRS:
         v_imp_est = pre_fit["v_at_bounce"]
         if observed_bounce_time is None:
             observed_bounce_time = pre_fit.get("observed_turn")
+
+        if self.contact_frame is not None:
+            if not 0 <= self.contact_frame < len(t_true) or is_dup[self.contact_frame]:
+                raise TrackingUnavailable("Reviewed contact needs a distinct exposure")
+            if t_true[self.contact_frame] <= t0_abs + tb_est:
+                raise TrackingUnavailable("Reviewed contact precedes the fitted bounce")
+            all_cands = {i: row for i, row in all_cands.items() if i <= self.contact_frame}
 
         # 1) Gather all unique-frame pre-bounce inliers within 7 px of pre_fit
         pre_inliers = []
@@ -564,7 +605,7 @@ class RK4DragPhysicsDRS:
         v1_prior = np.array([v_imp_est[0] * 0.90, v_imp_est[1] * 0.86, max(1.0, -v_imp_est[2] * 0.56)], dtype=np.float64)
         if recovery_velocity is not None:
             v1_prior = np.asarray(recovery_velocity, dtype=float)
-        post_cands_by_f = {}
+        rows = []
         for fidx in sorted(all_cands.keys()):
             if is_dup[fidx]:
                 continue
@@ -575,57 +616,38 @@ class RK4DragPhysicsDRS:
             if p3[0, 1] > self.pitch_length_m + 0.4:
                 break
             pr = project_per_frame(p3, np.array([fidx]), cal)[0]
-            depth = cv2.Rodrigues(cal["rvecs"][fidx])[0][2] @ p3[0] + cal["tvecs"][fidx][2]
+            depth = cv2.Rodrigues(cal["rvecs"][fidx])[0][2] @ p3[0] + np.ravel(cal["tvecs"][fidx])[2]
             diameter = max(2., 2 * BALL_RADIUS_M * cal["K"][0, 0] / max(.1, depth))
             near = []
             for c in all_cands[fidx]:
+                # A crossing player can produce strong motion inside a hidden
+                # bounce. Only independent detector evidence may fill this gap.
+                if ("recovered_bracket" in pre_fit and fidx < pre_fit["recovered_bracket"][1]
+                        and c["source"] not in DETECTOR_SOURCES):
+                    continue
                 w, h = c.get("bw", diameter), c.get("bh", diameter)
                 streak = recovery_velocity is not None and c.get("axis") is not None and c["source"].startswith("recovery_")
                 if not streak and (max(w, h) > 2.8 * min(w, h) or not .32 * diameter <= max(w, h) <= 2.8 * diameter):
                     continue
-                radius = min(18., 2. * diameter) if "motion" in c["source"] else 36.
+                # The projected cone widens with flight time and apparent ball size.
+                radius = np.clip(diameter * (1.6 + 14.*dt), 12., 65.)
+                if "motion" in c["source"]:
+                    radius = min(radius, 2. * diameter, 18.)
                 if np.hypot(c["u"] - pr[0], c["v"] - pr[1]) < radius:
                     near.append(c)
             if near:
-                # Prefer YOLO detections over generic motion blobs, then closest to predicted arc
-                near.sort(key=lambda c: (0 if "motion" not in c["source"] else 1, np.hypot(c["u"] - pr[0], c["v"] - pr[1])))
-                post_cands_by_f[fidx] = near[0]
+                rows.append((fidx, pr, diameter, p3[0, 1], near))
 
-        # 3) Dual-Signal Impact Truncation (Batter Pad Box + Kinematic Kink)
-        pad_box = batter_pad_info["pad_box"] if batter_pad_info else None
-        post_inliers = []
-        impact_frame = None
-        impact_source = "predicted"
-        last_y = rb_est[1]
-        for fidx in sorted(post_cands_by_f.keys()):
-            c = post_cands_by_f[fidx]
-            dt = float(t_true[fidx] - (t0_abs + tb_est))
-            p3, _ = integrate_rk4_drag(rb_est, v1_prior, np.array([dt]), k_d=self.k_d, a_swing_x=0.0)
-            in_pad = False
-            if pad_box is not None and p3[0, 1] >= (self.pitch_length_m - 3.2):
-                if pad_box[0] <= c["u"] <= pad_box[2] and pad_box[1] <= c["v"] <= pad_box[3]:
-                    in_pad = True
-            if post_inliers and t_true[fidx] - t_true[post_inliers[-1]["frame"]] > MAX_OBSERVATION_GAP + 1e-6:
-                break
-            if len(post_inliers) >= 2:
-                prev1, prev2 = post_inliers[-1], post_inliers[-2]
-                dt_p = max(1e-3, float(t_true[prev1["frame"]] - t_true[prev2["frame"]]))
-                dt_n = float(t_true[fidx] - t_true[prev1["frame"]])
-                pred_u = prev1["u"] + (prev1["u"] - prev2["u"]) / dt_p * dt_n
-                pred_v = prev1["v"] + (prev1["v"] - prev2["v"]) / dt_p * dt_n
-                if np.hypot(c["u"] - pred_u, c["v"] - pred_v) > 18.0:
-                    if last_y >= self.pitch_length_m - MAX_IMPACT_DISTANCE and len(post_inliers) >= 3:
-                        impact_frame = prev1["frame"]
-                        impact_source = "trajectory_change"
-                        break
-                    # A jump in the middle of the pitch is clutter, not impact.
-                    continue
-            post_inliers.append(c)
-            last_y = p3[0, 1]
-            if in_pad:
-                impact_frame = fidx
-                impact_source = "pad_region"
-                break
+        # 3) Associate competing detections using the actual exposure intervals.
+        from .temporal_tracking import adaptive_track
+        post_inliers, impact_frame = adaptive_track(
+            rows, t_true, t0_abs + tb_est, self.pitch_length_m - MAX_IMPACT_DISTANCE)
+        impact_source = "trajectory_change" if impact_frame is not None else "last_observation"
+        if self.contact_frame is not None:
+            if impact_frame is not None and impact_frame < self.contact_frame:
+                raise TrackingUnavailable("Earlier trajectory change conflicts with reviewed contact")
+            impact_frame = self.contact_frame
+            impact_source = "reviewed_frame"
 
         # 4) Joint Coupled RK4 Nonlinear Least Squares
         if len(pre_inliers) < 5 or len(post_inliers) < 3:
@@ -669,6 +691,11 @@ class RK4DragPhysicsDRS:
             # A measured turn or a reviewed bounce on the exposure timeline.
             if observed_bounce_time is not None:
                 priors = np.append(priors, (t0_abs + tb - observed_bounce_time) * timing["effective_fps"] * 4)
+            if contact_constraint is not None:
+                dt = max(0.,contact_constraint["time_s"]-t0_abs-tb)
+                ball = integrate_rk4_drag(rb,v1,np.array([dt]),k_d=self.k_d)[0][0]
+                error = self.pitch_length_m-ball[1]-contact_constraint["target_from_stumps_m"]
+                priors = np.append(priors,error/contact_constraint["depth_sigma_m"])
             cue = pre_fit.get("release_cue")
             if cue and f0 == pre_fit["f0"]:
                 # The hand may have released anywhere between the exposures.
@@ -689,18 +716,22 @@ class RK4DragPhysicsDRS:
 
         # 5) Impact Point & Forward Projection to Batter's Stumps
         t_stumps_post, r_stumps, v_stumps = self._propagate_to_y(rb, v1_opt, self.pitch_length_m)
-        if impact_frame is not None:
-            t_imp_post = max(0.01, float(t_true[impact_frame] - (t0_abs + tb)))
-            t_imp_post = min(t_imp_post, t_stumps_post)
-            r_imp_arr, _ = integrate_rk4_drag(rb, v1_opt, np.array([t_imp_post]), k_d=self.k_d, a_swing_x=0.0)
-            r_impact = r_imp_arr[0]
-        else:
-            y_imp_est = min(self.pitch_length_m - 0.65, max(rb[1] + 0.8, self.pitch_length_m - 1.45))
-            t_imp_post, r_impact, _ = self._propagate_to_y(rb, v1_opt, y_imp_est)
-            impact_frame = int(np.argmin(np.abs(t_true - (t0_abs + tb + t_imp_post))))
+        if impact_frame is None:
+            # No confirmed contact. Split at the last supported approach sample,
+            # never at an assumed stance depth or on a duplicated exposure.
+            supported = [int(i) for i, error, t in zip(fidxs_all, errs, ts_all)
+                         if tb < t < tb+t_stumps_post and error <= 7. and not is_dup[i]]
+            if not supported:
+                raise TrackingUnavailable("No supported approach before the wicket plane")
+            impact_frame = max(supported)
+        t_imp_post = float(t_true[impact_frame] - (t0_abs + tb))
+        if not 0 < t_imp_post < t_stumps_post:
+            raise TrackingUnavailable("Contact or approach outside the post-bounce flight")
+        r_impact = integrate_rk4_drag(rb,v1_opt,np.array([t_imp_post]),k_d=self.k_d)[0][0]
 
         # 6) Symmetric PSD Jacobian Covariance Propagation
-        cov_info = self._compute_stump_covariance(sol, p_opt)
+        cov_info = self._compute_stump_covariance(sol, p_opt, len(uvs_all)*2,
+                                                 tb+t_imp_post, timing["effective_fps"])
 
         if not sol.success or t0_abs + tb + t_imp_post > t_true[-1] + .5 / timing["effective_fps"]:
             raise TrackingUnavailable("Unconverged fit or impact beyond the video")
@@ -729,7 +760,7 @@ class RK4DragPhysicsDRS:
             "impact_frame": int(impact_frame),
             "impact_source": impact_source,
             "post_bounce_tracked": True,
-            "decision_basis": "geometry_only_assumes_legal_delivery_pad_first_and_shot_attempt",
+            "decision_basis": "unverified_geometry",
             "t_stumps_rel": float(tb + t_stumps_post),
             "r0": r0_opt.tolist(),
             "v0": v0_opt.tolist(),
@@ -757,7 +788,8 @@ class RK4DragPhysicsDRS:
                     "u": float(d["u"]), "v": float(d["v"]),
                     "u_fit": float(pr_fit[i, 0]), "v_fit": float(pr_fit[i, 1]),
                     "err_px": float(errs[i]), "source": d["source"],
-                    **{key: d[key] for key in ("scale", "other_scales") if key in d},
+                    "sigma": float(d["sigma"]), "conf": float(d["conf"]),
+                    **{key: d[key] for key in ("scale", "other_scales", "bracket") if key in d},
                     "phase": "pre" if i < len(pre_inliers) else "post",
                 }
                 for i, d in enumerate(all_inliers)
@@ -769,6 +801,16 @@ class RK4DragPhysicsDRS:
             },
         }
 
+        if "recovered_bracket" in pre_fit:
+            result["recovered_bracket"] = list(pre_fit["recovered_bracket"])
+        # Retain the same timing and release evidence for an optional contact refit.
+        if observed_bounce_time is not None:
+            result["observed_bounce_time"] = float(observed_bounce_time)
+        if "observed_turn" in pre_fit:
+            result["observed_turn"] = float(pre_fit["observed_turn"])
+            result["bounce_anchor"] = np.asarray(pre_fit["bounce_anchor"]).tolist()
+        if pre_fit.get("release_cue") and f0 == pre_fit["f0"]:
+            result["release_cue"] = pre_fit["release_cue"]
         issues = tracking_issues(result, cal)
         if "observed_turn" in pre_fit:
             if (abs(result["t_bounce_abs"]-pre_fit["observed_turn"]) > .75/timing["effective_fps"]
@@ -787,7 +829,8 @@ class RK4DragPhysicsDRS:
                     issues.append("Motion lacks detector support on both sides")
         if issues:
             raise TrackingUnavailable(" | ".join(issues))
-        result["verdict"] = self._evaluate_icc_lbw(rb, r_impact, r_stumps)
+        geometry = self._evaluate_icc_lbw(rb, r_impact, r_stumps)
+        result["verdict"] = dict(geometry, decision="NO CALL")
         return result
 
     def _propagate_to_y(self, r_start: np.ndarray, v_start: np.ndarray, y_target: float) -> tuple[float, np.ndarray, np.ndarray]:
@@ -811,22 +854,32 @@ class RK4DragPhysicsDRS:
         _, r_st, _ = self._propagate_to_y(rb, p[7:10], self.pitch_length_m)
         return np.array([r_st[0], r_st[2]], dtype=np.float64)
 
-    def _compute_stump_covariance(self, sol, p_opt: np.ndarray) -> dict:
+    def _compute_stump_covariance(self, sol, p_opt: np.ndarray, data_rows=None,
+                                  contact_time=None, fps=None) -> dict:
         J = sol.jac
-        dof = max(1, len(sol.fun) - len(p_opt))
-        sigma2 = float(np.sum(sol.fun ** 2) / dof)
+        data = sol.fun[:data_rows]
+        dof = max(1, len(data) - len(p_opt))
+        sigma2 = float(np.sum(data ** 2) / dof)
         JTJ = J.T @ J + np.eye(len(p_opt)) * 1e-3
         cov_p = np.linalg.pinv(JTJ) * sigma2
 
-        base_xz = self._stumps_xz_from_params(p_opt)
-        J_st = np.zeros((2, len(p_opt)), dtype=np.float64)
+        def coordinates(p):
+            tb, rb, _ = find_bounce_rk4(p[:3],p[3:6],k_d=self.k_d,a_swing_x=float(p[6]))
+            _, target, _ = self._propagate_to_y(rb,p[7:10],self.pitch_length_m)
+            dt = max(0.,contact_time-tb) if contact_time is not None else 0.
+            impact = integrate_rk4_drag(rb,p[7:10],np.array([dt]),k_d=self.k_d)[0][0]
+            return np.array([target[0],target[2],rb[0],impact[0],rb[1]])
+
+        base_xz = coordinates(p_opt)[:2]
+        J_st = np.zeros((5, len(p_opt)), dtype=np.float64)
         eps = 1e-4
         for j in range(len(p_opt)):
             dp = np.zeros_like(p_opt)
             dp[j] = eps
-            J_st[:, j] = (self._stumps_xz_from_params(p_opt + dp) - base_xz) / eps
+            J_st[:, j] = (coordinates(p_opt + dp)-coordinates(p_opt - dp))/(2*eps)
 
-        cov_xz = J_st @ cov_p @ J_st.T
+        cov = J_st @ cov_p @ J_st.T
+        cov_xz = cov[:2,:2]
         cov_xz = 0.5 * (cov_xz + cov_xz.T)
         sx = float(np.clip(np.sqrt(max(1e-6, cov_xz[0, 0])), 0.025, 0.22))
         sz = float(np.clip(np.sqrt(max(1e-6, cov_xz[1, 1])), 0.030, 0.22))
@@ -839,6 +892,10 @@ class RK4DragPhysicsDRS:
         hit_clip = (np.abs(samples[:, 0]) <= WICKET_OUTER_HALF_W + BALL_RADIUS_M) & (samples[:, 1] >= -BALL_RADIUS_M) & (samples[:, 1] <= STUMP_HEIGHT + BALL_RADIUS_M)
 
         return {
+            "pitch_sigma_x_m": float(np.sqrt(max(0.,cov[2,2]))),
+            "pitch_sigma_y_m": float(np.sqrt(max(0.,cov[4,4]))),
+            "impact_sigma_x_m": float(np.sqrt(max(0.,cov[3,3]))),
+            "half_frame_x_m": float(abs(p_opt[7])*.5/fps) if fps else 0.,
             "stumps_sigma_x_m": sx,
             "stumps_sigma_z_m": sz,
             "cov_xz": cov_clean.tolist(),

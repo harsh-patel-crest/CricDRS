@@ -8,6 +8,62 @@ from .physics_drs import integrate_rk4_drag, MAX_OBSERVATION_GAP, DETECTOR_SOURC
 from .metrology import BALL_RADIUS_M
 
 
+def adaptive_track(rows, times, bounce, striker_y):
+    """Beam search over observed positions relative to the projected RK4 arc.
+
+    Each branch learns its own residual velocity. A skipped exposure costs
+    support but generates no point. Keep completed branches across occlusions.
+    """
+    # score, observations, last time, offset, drift, previous uncertainty
+    beam = [(0., [], bounce, np.zeros(2), np.zeros(2), 2.)]
+    completed = []
+    projected_y = {}
+    for i, pixel, diameter, depth_y, options in rows:
+        projected_y[i] = depth_y
+        following = []
+        for score, points, last, offset, drift, sigma in beam:
+            dt = times[i] - last
+            if not 0 < dt <= MAX_OBSERVATION_GAP + 1e-6:
+                continue
+            following.append((score-.35, points, last, offset, drift, sigma))
+            predicted = offset + drift*dt
+            matched = False
+            for p in options:
+                detector = p["source"] in DETECTOR_SOURCES
+                unc = np.clip(p["sigma"], 1., max(3., .45*diameter))
+                # Early drift is unknown. Once measured, grow uncertainty
+                # with elapsed time, including any missed exposures.
+                growth = (24. if len(points) < 2 else 10.) * diameter * dt
+                gate = np.clip(.45*diameter + 1.6*np.hypot(sigma, unc) + growth, 6., 36.)
+                if not detector:
+                    gate *= .7
+                residual = np.array([p["u"], p["v"]]) - pixel
+                error = np.linalg.norm(residual - predicted)
+                if error > gate:
+                    continue
+                matched = True
+                merit = (1.25 if detector else .35) + min(.8, p["conf"]) - 1.5*(error/gate)**2
+                velocity = (residual-offset)/dt
+                weight = min(.75, dt/(dt+.025))
+                new_drift = drift + weight*(velocity-drift)
+                branch = points + [p]
+                following.append((score+merit, branch, times[i], residual, new_drift, unc))
+                completed.append((score+merit, branch, None))
+            if (not matched and len(points) >= 3 and depth_y >= striker_y
+                    and any(p["source"] in DETECTOR_SOURCES for p in options)):
+                # Only mark a terminal change when the last *measured* point
+                # was already in the striker zone and no better branch resumes.
+                if projected_y[points[-1]["frame"]] >= striker_y:
+                    completed.append((score+.01, points, points[-1]["frame"]))
+        beam = sorted(following, key=lambda state: -state[0])[:6]
+        if not beam:
+            break
+    if not completed:
+        return [], None
+    _, selected, split = max(completed, key=lambda item: item[0])
+    return selected, split
+
+
 def flights(pre, cal, timing, solver, aggressive):
     """[hypothesis, frame, xy] projection table, with NaN outside the search interval."""
     t = timing["t_true"] - pre["t_bounce_abs"]

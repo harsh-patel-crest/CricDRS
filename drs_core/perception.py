@@ -10,7 +10,7 @@ Layer 2: Two-Pass Multi-Hypothesis 2D Ball Perception + Batter Pose/Pad Localiza
 from __future__ import annotations
 import numpy as np
 import cv2
-from ultralytics import YOLO
+from .inference import InferenceDevice, YoloDetector
 from .metrology import BALL_RADIUS_M, DEFAULT_PITCH_LENGTH, project_box_roi
 
 
@@ -38,12 +38,14 @@ class TwoPassBallPerception:
         classes: list[int] | None = None,
         imgsz_a: int | None = None,
         imgsz_b: int = 640,
+        runtime: InferenceDevice | None = None,
     ):
         if ball_weights is None:
             from huggingface_hub import hf_hub_download
             ball_weights = hf_hub_download("ashishgimekar/cricket-ball-yolo", "best.pt")
         self.ball_weights = ball_weights
-        self.ball_model = YOLO(ball_weights)
+        self.runtime = runtime or InferenceDevice()
+        self.ball_model = YoloDetector(ball_weights, self.runtime, "ball")
         self.pose_weights = pose_weights
         self._pose_model = None
 
@@ -63,7 +65,7 @@ class TwoPassBallPerception:
     @property
     def pose_model(self):
         if self._pose_model is None:
-            self._pose_model = YOLO(self.pose_weights)
+            self._pose_model = YoloDetector(self.pose_weights, self.runtime, "pose")
         return self._pose_model
 
     def detect_pass1_topk(
@@ -324,16 +326,18 @@ class TwoPassBallPerception:
             full_box[2] + 8.0,
             full_box[3] + 6.0,
         ]
-        kpt_full = None
+        kpt_full = scores = None
         if kpts is not None and len(kpts) > best_i:
             kp = kpts[best_i].copy()
             kp[:, 0] += x0
             kp[:, 1] += y0
             kpt_full = kp.tolist()
+            if res.keypoints.conf is not None:
+                scores = res.keypoints.conf[best_i].cpu().numpy().tolist()
 
         return {
             "frame": fidx,
             "batter_box": full_box,
             "pad_box": pad_box,
-            "keypoints": kpt_full,
+            "keypoints": kpt_full, "keypoint_conf": scores,
         }

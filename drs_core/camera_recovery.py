@@ -8,9 +8,8 @@ from .metrology import StumpMetrology, TrackingUnavailable, transport
 from .creases import detect_ends, solve_ends
 
 
-def calibrate(met, frames, fps, fallback, mode, report, landmarks="auto"):
+def _baseline(met, frames, fps, fallback, mode, report, landmarks, cache):
     """Keep successful initial calibrations unchanged. Densify only on failure."""
-    cache = {}
     try:
         cal = met.calibrate_video(frames, fit_k1=False, fallback_model=fallback, fps=fps,
                                   landmarks="creases" if landmarks == "creases" else "stumps", _cache=cache)
@@ -25,19 +24,67 @@ def calibrate(met, frames, fps, fallback, mode, report, landmarks="auto"):
         cal = met.calibrate_video(frames, keyframe_step=1 if mode == "aggressive" else 2,
                                   fit_k1=False, fallback_model=fallback, fps=fps, landmarks=landmarks,
                                   recover_sparse=True, _cache=cache)
-    if isinstance(cal, dict):
-        cal["landmark_mode"] = landmarks
-        report["tracked_from"] = cal.get("tracked_from", {})
-        report["sparse_calibration"] = cal.get("sparse_calibration", False)
-        report["measured_frames"] = sorted(cal["keyframes"])
-        report["motion_breaks"] = cal.get("motion_breaks", [])
-        if report["tracked_from"]:
-            print(f"[Calibration] {len(report['measured_frames'])} measured frames, "
-                  f"{len(report['tracked_from'])} verified by background tracking", flush=True)
-        sources = {str(i):k["sources"] for i,k in cal["keyframes"].items() if "sources" in k}
-        if sources:
-            report["crease_keyframes"] = sources
-            print(f"[Calibration] Used crease landmarks on {len(sources)} keyframes", flush=True)
+    return cal
+
+
+def _prefer_partial(baseline, mixed):
+    if mixed["alignment_only"]:
+        return False
+    if baseline.get("alignment_only"):
+        return True
+    coverage_gain = mixed["valid_pose"].sum() - baseline["valid_pose"].sum()
+    return coverage_gain > 0 or (coverage_gain == 0 and
+                                 mixed["median_rmse_px"] < baseline["median_rmse_px"])
+
+
+def calibrate(met, frames, fps, fallback, mode, report, landmarks="auto"):
+    """Keep complete solutions and try the full clip for missing or weak coverage."""
+    cache = {}
+    cal = None
+    if landmarks != "mixed":
+        try:
+            cal = _baseline(met, frames, fps, fallback, mode, report, landmarks, cache)
+        except TrackingUnavailable as exc:
+            if mode == "off":
+                raise
+            report["baseline_failure"] = str(exc)
+    from .landmarks import quality_report
+    if cal is not None:
+        if not isinstance(cal, dict):
+            return cal
+        cal["quality"] = quality_report(cal)
+    incomplete = (cal is None or np.mean(cal["valid_pose"]) < .90 or
+                  cal["median_rmse_px"] > 5. or cal.get("alignment_only"))
+    if landmarks == "mixed" or (mode != "off" and incomplete):
+        print("[Calibration] Checking individual landmarks across the full clip", flush=True)
+        try:
+            mixed = met.calibrate_partial(frames, fps, fallback, landmarks, cache)
+        except TrackingUnavailable as exc:
+            if cal is None:
+                raise
+            report["partial_failure"] = str(exc)
+        else:
+            if cal is None or _prefer_partial(cal, mixed):
+                cal = mixed
+                report["partial_recovery"] = True
+    if "quality" not in cal:
+        cal["quality"] = quality_report(cal)
+    report["calibration_quality"] = cal["quality"]
+    cal["landmark_mode"] = landmarks
+    report["tracked_from"] = cal.get("tracked_from", {})
+    report["sparse_calibration"] = cal.get("sparse_calibration", False)
+    report["measured_frames"] = sorted(cal["keyframes"])
+    report["motion_breaks"] = cal.get("motion_breaks", [])
+    if report["tracked_from"]:
+        print(f"[Calibration] {len(report['measured_frames'])} measured frames, "
+              f"{len(report['tracked_from'])} verified by background tracking", flush=True)
+    sources = {str(i):k["sources"] for i,k in cal["keyframes"].items() if "sources" in k}
+    report["landmark_sources"] = sources
+    sources = {i: labels for i, labels in sources.items()
+               if any(s != "stumps" for s in labels.values())}
+    if sources:
+        report["crease_keyframes"] = sources
+        print(f"[Calibration] Used crease landmarks on {len(sources)} keyframes", flush=True)
     return cal
 
 
@@ -110,7 +157,7 @@ def repair_poses(met, frames, cal, fps, lo, hi, fallback, report):
                         or sol["n_far_hi"] < 3 or sol["n_near_hi"] < 3
                         or not consistent(sol["reproj_2d"], prior, tolerance)):
                 sol = None
-            if mode == "creases" or (not sol and mode == "auto"):
+            if mode == "creases" or (not sol and mode in ("auto", "mixed")):
                 if corners is None:
                     corners = detect_ends(frames[i],met.pitch_length_m)
                 retry = solve_ends(frames[i].shape, met.pitch_length_m, corners, pts, conf,

@@ -71,8 +71,13 @@ def extend_poses(frames, motion, anchors, world, valid, rvecs, tvecs):
         small = cv2.resize(frames[i], None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
         return cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
 
-    ids = np.array(sorted(anchors))
-    for anchor in ids.tolist():
+    # A closer keyframe across a cut cannot track this frame. Compare only
+    # anchors in the same continuous, fixed-zoom segment.
+    segments = np.cumsum([step is None or abs(np.linalg.norm(step[:, 0])-1.) > .015
+                          for step in motion])
+    all_ids = np.array(sorted(anchors))
+    for anchor in all_ids.tolist():
+        ids = all_ids[segments[all_ids] == segments[anchor]]
         for direction in (-1, 1):
             cumulative = np.eye(3)
             reference = None

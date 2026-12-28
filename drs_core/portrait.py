@@ -11,6 +11,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from imageio_ffmpeg import get_ffmpeg_exe
 
+from .replay_review import replay_review
 from .metrology import (STUMP_HEIGHT, STUMP_CENTER_HALF_W, WICKET_OUTER_HALF_W,
                         BALL_RADIUS_M, DEFAULT_PITCH_LENGTH)
 
@@ -166,7 +167,7 @@ def ball(img, xy, radius):
 
 
 def verdict_color(key, value):
-    if "UMPIRE" in value:
+    if "UMPIRE" in value or value in ("NO CALL","UNKNOWN","OUTSIDE","UNCERTAIN"):
         return (211, 122, 6, 239)
     if value in ("HITTING", "OUT", "IN LINE") or (key == "pitching" and value == "OUTSIDE OFF"):
         return (184, 16, 20, 231)
@@ -198,6 +199,8 @@ def make_card(key, value, width):
     result = value.title().replace("'S", "'s")
     for y, text, bold in [(h*.5,title,False),(h*1.5,result,True)]:
         font = label_font(round(width*(.061 if bold else .064)), bold)
+        if font.getlength(text) > 1.88*w:
+            font = label_font(int(font.size*1.88*w/font.getlength(text)), bold)
         draw.text((w,y),text,font=font,anchor="mm",fill="white")
     data = np.array(im.resize((w,h),Image.Resampling.LANCZOS))
     return data[:,:,2::-1].astype(np.float32), data[:,:,3:].astype(np.float32)/255
@@ -217,18 +220,27 @@ def cards(img, sprites, sec):
         region[:] = rgb*alpha + region*(1-alpha)
 
 
-def make_notice(width, drs):
-    """Explain the basis of the replay, including saved demonstrations."""
-    source = drs.get("impact_source")
-    if drs.get("decision_basis") == "reviewed_demo":
-        text = "REVIEWED DEMO   /   ESTIMATED IMPACT"
-    elif source == "trajectory_change":
-        text = "PATH CHANGE   /   CONTACT UNVERIFIED"
-    elif source == "pad_region":
-        text = "PAD REGION   /   CONTACT UNVERIFIED"
-    else:
-        text = "PREDICTED IMPACT   /   CONTACT UNVERIFIED"
+def make_notice(width, review, drs):
+    text = {
+        "estimated": "ESTIMATED 3D   /   CONTACT UNVERIFIED",
+        "demo": "REVIEWED DEMO   /   ESTIMATED IMPACT",
+        "reviewed": "MODEL RESULT   /   REVIEWED INPUTS",
+        "conditional": "AUTO ESTIMATE   /   ASSUMES LEGAL BALL",
+        "unverified": "SINGLE CAMERA   /   REVIEW INCONCLUSIVE",
+    }[review.basis]
+    if review.basis in ("unverified","estimated"):
+        label = {"wicket_candidate":"POSSIBLE WICKET CONTACT", "bat_candidate":"POSSIBLE BAT CONTACT",
+                 "pad_candidate":"POSSIBLE PAD CONTACT", "ambiguous":"CONTACT ORDER UNCLEAR"}.get(
+                     drs.get("contact",{}).get("classification"))
+        if label:
+            text = label + ("   /   ESTIMATED 3D" if review.basis=="estimated" else "   /   NO LBW CALL")
+        if review.basis=="estimated" and len(review.future):
+            risk = drs.get("projection_check",{}).get("reliability","limited")
+            text = ("ESTIMATED 3D   /   GOLD PATH PROJECTED" if risk=="supported"
+                    else "ESTIMATED 3D   /   LOW CONFIDENCE PROJECTION")
     font = label_font(round(width * .044), True)
+    if font.getlength(text) > width*1.83:
+        font = label_font(max(1,int(font.size*width*1.83/font.getlength(text))),True)
     bbox = font.getbbox(text)
     w = (bbox[2] - bbox[0]) // 2 + round(width * .05)
     h = round(width * .053)
@@ -248,16 +260,18 @@ class PortraitReplay:
         self.frames = frames
         self.drs = drs
         self.length = float(cal.get("pitch_length_m", DEFAULT_PITCH_LENGTH))
-        self.impact = int(drs["impact_frame"])
+        self.review = replay_review(drs, cal)
+        self.impact = int(self.review.frame)
         if not 0 <= self.impact < len(frames):
             raise ValueError("Impact frame is outside the input video")
         self.fps = float(timing["nominal_fps"])
         self.live_end = min(1.85, self.impact/self.fps)
-        self.curves = [np.array(drs["curves_3d"][k], float)
-                       for k in ("pre_bounce","post_to_impact","projected_to_stumps")]
+        self.curves = [np.array(drs["curves_3d"]["pre_bounce"],float)]
+        if len(self.review.post):
+            self.curves.append(self.review.post)
         if not 0 < drs["r_bounce"][1] < self.length:
             raise ValueError("Bounce outside the pitch. Review tracking before rendering.")
-        self.sprites = [make_card(k, drs["verdict"][k].upper(), width)
+        self.sprites = [make_card(k, self.review.cards[k].upper(), width)
                         for k in ("pitching","impact","wickets","decision")]
 
         H,W = frames[self.impact].shape[:2]
@@ -274,10 +288,19 @@ class PortraitReplay:
         self.camera = Camera(eye, R, K[0,0]*scale, K[:2,2]*scale+shift)
         self.affine = np.column_stack([np.eye(2)*scale, shift])
         self.freeze = self.crop(self.impact)
-        # Dim the still during virtual views, as in the POC camera tour.
-        blur = cv2.GaussianBlur(self.freeze, (0, 0), max(1., width/210))
-        self.dim = cv2.convertScaleAbs(blur, alpha=.49)
-        self.notice = make_notice(width, drs)
+        # A rotating 3D camera cannot keep a flat image of the batter registered.
+        # Keep the stadium colours without a misleading second position for the legs.
+        backdrop = cv2.resize(self.freeze, (6, 10), interpolation=cv2.INTER_AREA)
+        backdrop = cv2.resize(backdrop, (self.w,self.h), interpolation=cv2.INTER_CUBIC)
+        self.dim = cv2.addWeighted(backdrop,.28,np.full_like(backdrop,(35,34,16)),.72,0)
+        self.notice = make_notice(width, self.review, drs)
+        self.bounce_ring = None
+        margin = drs.get("bounce_review",{}).get("margin_xy_m")
+        if margin:
+            angle = np.linspace(0,2*np.pi,48)
+            x,y,_ = drs["r_bounce"]
+            self.bounce_ring = np.column_stack((x+margin[0]*np.cos(angle),
+                                                y+margin[1]*np.sin(angle),np.zeros_like(angle)))
 
     def crop(self, idx):
         return cv2.warpAffine(self.frames[idx],self.affine,(self.w,self.h),
@@ -292,17 +315,22 @@ class PortraitReplay:
         img = cv2.addWeighted(self.freeze, 1-fade, self.dim, fade, 0)
         scale = self.w/720
         ground(img,cam,self.length)
+        if self.bounce_ring is not None and sec >= self.live_end+.47:
+            ring,z = cam.project(self.bounce_ring)
+            if np.min(z) > .1:
+                cv2.polylines(img,[fixed(ring)],True,(90,224,255),max(1,round(2*scale)),cv2.LINE_AA,4)
         near_first = cam.eye[1] > self.length/2
         wicket(img,cam,0 if near_first else self.length,scale)
         # Fitted flight first. Hold at impact before extending to the stumps.
         a = self.live_end
-        for curve,start,end in zip(self.curves,[a,a+.47,3.30],[a+.47,a+.66,3.62]):
+        for curve,start,end in zip(self.curves,[a,a+.47],[a+.47,a+.66]):
             if sec < start:
                 break
-            tip, depth = path(img,cam,curve,min(1.,(sec-start)/(end-start)),scale,
-                              projected=curve is self.curves[-1])
-        if sec >= a+.66:
-            xy, z = cam.project(self.drs["r_impact"])
+            tip, depth = path(img,cam,curve,min(1.,(sec-start)/(end-start)),scale)
+        if len(self.review.future) and sec >= 3.30:
+            tip,depth = path(img,cam,self.review.future,ease(sec,3.30,4.06),scale,projected=True)
+        if self.review.marker is not None and sec >= a+.66:
+            xy, z = cam.project(self.review.marker)
             radius = max(7*scale, .085*cam.f / max(.1, z))
             for c, width in [((30,30,45), 4), ((255,255,255), 2)]:
                 cv2.circle(img, fixed(xy), round(radius*16), c,

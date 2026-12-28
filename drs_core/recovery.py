@@ -12,10 +12,46 @@ from .metrology import BALL_RADIUS_M, TrackingUnavailable
 from .physics_drs import DETECTOR_SOURCES, MAX_OBSERVATION_GAP, integrate_rk4_drag
 
 
-def retry_joint(frames, cal, timing, pre, candidates, perc, solver, pad, mode, report, repair):
-    """The original fit is always attempted first, even in aggressive mode."""
-    try:
+def select_joint(pre, candidates, cal, timing, solver, pad, report):
+    """Compare physically validated full flights before committing to a bounce."""
+    if not pre.get("alternatives"):
         return solver.fit_joint_drs(pre, candidates, cal, timing, batter_pad_info=pad)
+    trials = []
+    failures = []
+    results = []
+    for seed in [pre, *pre["alternatives"]]:
+        if seed["f0"] == pre["f0"] and pre.get("release_cue"):
+            seed = dict(seed, release_cue=pre["release_cue"])
+        trial = dict(seed_s=float(seed["observed_turn"]))
+        trials.append(trial)
+        try:
+            fit = solver.fit_joint_drs(seed, candidates, cal, timing, batter_pad_info=pad)
+        except TrackingUnavailable as exc:
+            trial["rejected"] = str(exc)
+            failures.append(exc)
+            continue
+        observed = [p for p in fit["inliers"] if p["source"] in DETECTOR_SOURCES
+                    and p["err_px"] <= 7. and p["frame"] <= fit["impact_frame"]]
+        after = sum(p["t_true"] > fit["t_bounce_abs"] for p in observed)
+        # Reward coverage on both sides. An isolated extra pixel cannot
+        # justify a large increase in the reprojection error of the flight.
+        score = len(observed) + .5*after - fit["rmse_px"]
+        trial.update(bounce_s=fit["t_bounce_abs"], bounce_m=fit["r_bounce"],
+                     post=after, rmse_px=fit["rmse_px"])
+        results.append((score,fit,trial))
+    report["bounce_trials"] = trials
+    if not results:
+        raise failures[0]
+    _, fit, winner = max(results, key=lambda row: row[0])
+    winner["selected"] = True
+    fit["bounce_samples_m"] = [r["bounce_m"] for r in trials if "bounce_m" in r]
+    return fit
+
+
+def retry_joint(frames, cal, timing, pre, candidates, perc, solver, pad, mode, report, repair):
+    """Try the measured flights before requesting additional image searches."""
+    try:
+        return select_joint(pre, candidates, cal, timing, solver, pad, report)
     except TrackingUnavailable as exc:
         if mode == "off":
             raise
@@ -29,7 +65,7 @@ def retry_joint(frames, cal, timing, pre, candidates, perc, solver, pad, mode, r
         hi = int(np.searchsorted(timing["t_true"], horizon))
         if repair(pre["f0"], hi):
             try:
-                return solver.fit_joint_drs(pre, candidates, cal, timing, batter_pad_info=pad)
+                return select_joint(pre, candidates, cal, timing, solver, pad, report)
             except TrackingUnavailable as exc:
                 report["after_pose_retry"] = str(exc)
         data = collect_recovery(frames, cal, timing, pre, candidates, perc, solver, mode, report)
@@ -54,11 +90,50 @@ def retry_joint(frames, cal, timing, pre, candidates, perc, solver, pad, mode, r
 
 
 def analyze(args, met, frames, cal, fps, timing, perc, solver, first, window, report):
+    from .flight_recovery import recover_flight
+
+    try:
+        fit, pad = _standard_analysis(args, met, frames, cal, fps, timing, perc, solver,
+                                      first, window, report)
+        if fit is not None or args.recovery == "off":
+            return fit, pad
+    except TrackingUnavailable as exc:
+        if args.recovery == "off":
+            raise
+        report["failure"] = str(exc)
+
+    report.setdefault("initial_failure", report["failure"])
+    fit, review = recover_flight(frames, cal, timing, first, perc, solver, report,
+                                 args.allow_estimated)
+    if fit is not None:
+        report.pop("failure", None)
+        report.pop("estimate", None)
+        return fit, None
+    if review is not None:
+        report["estimate"] = review
+        report["image_turn_frame"] = review["image_turn_frame"]
+    if args.allow_estimated and "estimate" in report:
+        return None, None
+    raise TrackingUnavailable(report["failure"])
+
+
+def _standard_analysis(args, met, frames, cal, fps, timing, perc, solver, first, window, report):
     elevated = report.get("camera_profile") == "elevated"
 
     def incoming():
         if elevated:
-            return fit_elevated(first,cal,timing,solver)
+            try:
+                return fit_elevated(first,cal,timing,solver)
+            except TrackingUnavailable as exc:
+                if args.recovery == "off":
+                    raise
+                from .bounce_recovery import recover_turn
+                recovered = recover_turn(frames,cal,timing,first,solver,report)
+                if recovered is None:
+                    raise
+                report.setdefault("initial_failure", str(exc))
+                print(f"[Recovery] Rejoined ball track {report['bounce_recovery']}", flush=True)
+                return recovered
         return solver.fit_pre_bounce_ransac(first,cal,timing)
 
     def repair(lo, hi):
@@ -73,6 +148,13 @@ def analyze(args, met, frames, cal, fps, timing, perc, solver, first, window, re
         lo, hi = window or (0, len(frames)-1)
         fixed = repair(lo, hi)
         if not fixed:
+            if elevated and args.allow_estimated:
+                from .bounce_recovery import image_arc
+                estimate = image_arc(frames, cal, timing, first, solver.pitch_length_m)
+                if estimate is not None:
+                    report.update(estimate=estimate, failure=str(exc),
+                                  image_turn_frame=estimate["image_turn_frame"])
+                    return None, None
             raise
         for i in fixed:
             first.update(perc.detect_pass1_topk(frames, cal, fps, conf_thresh=.04, top_k=5,
@@ -108,6 +190,10 @@ def analyze(args, met, frames, cal, fps, timing, perc, solver, first, window, re
     except TrackingUnavailable as exc:
         report["failure"] = str(exc)
         estimate = image_estimate(pre, cal, timing, solver, report)
+        if args.allow_estimated and args.recovery != "off" and (
+                estimate is None or estimate.get("predicted_frames")):
+            from .short_flight import incoming_review
+            estimate = incoming_review(pre, cal, timing, solver) or estimate
         if not args.allow_estimated or estimate is None:
             raise
         report["estimate"] = estimate
