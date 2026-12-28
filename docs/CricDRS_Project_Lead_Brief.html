@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width,initial-scale=1" name="viewport"/>
+<title>CricDRS development plan | Project lead brief</title>
+<style>
+:root{--ink:#152e43;--text:#304859;--muted:#506879;--accent:#006b58;--line:#d5e2e6;--paper:#fff;--pale:#e9f6f2}
+*{box-sizing:border-box}
+body{margin:0;background:#edf2f4;color:var(--text);font:16px/1.52 "Segoe UI",Arial,sans-serif}
+a{color:#03665b;text-underline-offset:3px}a:hover,a:focus{color:#124f91}
+main{max-width:1050px;margin:auto;padding:32px 22px 52px}
+.sheet{background:var(--paper);padding:36px clamp(22px,5vw,60px) 42px;box-shadow:0 4px 16px #193c5010;margin-bottom:24px;border-top:5px solid var(--accent)}
+.strap,footer{display:flex;justify-content:space-between;align-items:center;gap:14px;color:var(--muted);font-size:13px}
+.strap{padding-bottom:16px;border-bottom:1px solid var(--line)}
+.brand{display:inline-flex;gap:9px;align-items:center;color:var(--accent);font-weight:700;letter-spacing:.09em;text-transform:uppercase;font-size:12px}
+.brand svg{width:26px;height:26px;flex:none}
+h1,h2,h3,strong,th{color:var(--ink)}
+h1,.page-title{font-size:clamp(29px,4vw,41px);letter-spacing:-.04em;line-height:1.13;margin:23px 0 14px}
+h2{font-size:22px;letter-spacing:-.02em;margin:24px 0 8px;line-height:1.25}
+h3{font-size:17px;margin:0 0 5px}
+p{margin:6px 0 10px}.intro{font-size:17px}
+em{font-style:normal;color:var(--accent);font-weight:650}
+.note{font-size:14px;color:var(--muted)}
+.action{background:var(--pale);border-left:4px solid var(--accent);padding:13px 17px;margin:16px 0}
+table{border-collapse:collapse;line-height:1.42;font-size:15px;width:100%;table-layout:fixed;margin:12px 0}
+thead th{background:var(--ink);color:white;font-size:13px;text-align:left;font-weight:600}
+th,td{padding:11px 13px;vertical-align:top;text-align:left}
+tbody tr{border-bottom:1px solid var(--line)}
+tbody tr:nth-child(even){background:#f5f9fa}
+th small{display:block;color:var(--muted);font-weight:400;font-size:13px;margin-top:2px}
+.feature th:first-child{width:19%}.feature th:nth-child(2){width:31%}
+.risk{background:#fff6ea;border-left:4px solid #b45419;margin-top:22px;padding:15px 19px}
+.risk h2{margin:0 0 8px;color:#873b12}.risk p{font-size:15px;margin:6px 0}
+code{font: .93em Consolas,monospace;overflow-wrap:anywhere}
+
+
+ol{padding-left:23px;margin:8px 0}li{margin-bottom:7px;padding-left:4px}li::marker{color:var(--accent);font-weight:700}
+footer{border-top:1px solid var(--line);padding-top:14px;margin-top:24px}
+.wrap{display:grid;grid-template-columns:1fr 1fr;gap:26px;margin-top:20px}.wrap h2{margin:0 0 8px}.wrap p{font-size:15px}
+details{margin:18px 0 0;border:1px solid var(--line);padding:11px 15px;font-size:15px}summary{color:var(--accent);cursor:pointer;font-weight:650}details p{margin:12px 0 3px}
+@media screen and (max-width:720px){
+main{padding:0}.sheet{padding:20px 17px;margin-bottom:13px}.strap,footer{flex-wrap:wrap;gap:7px}.strap{padding-bottom:12px}h2{font-size:20px}body,.intro{font-size:15px}.wrap{display:block}.wrap h2{margin-top:20px}
+table,tbody,th,td{display:block}thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}th,td{padding:4px 0}
+tbody tr{display:block;padding:11px 13px;border-top:1px solid var(--line);border-bottom:0}tbody th:first-child{width:100%!important;font-size:16px}th small{display:inline;margin-left:8px}
+.feature td:before,.problems td:before{display:block;color:var(--muted);font-size:13px;font-weight:650}.feature td:nth-child(2):before{content:"Reusable today"}.feature td:nth-child(3):before{content:"Next deliverable"}
+
+}
+@page{size:A4;margin:12mm 14mm}
+@media print{
+*{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+body{background:white;font:10pt/1.32 Arial,sans-serif}main{padding:0;max-width:none}.sheet{box-shadow:none;padding:0;margin:0;border-top:3px solid var(--accent)}.sheet+.sheet{break-before:page}.strap{padding:7pt 0}.brand,.strap,footer{font-size:8.5pt}.brand svg{width:18px;height:18px}h1,.page-title{font-size:23pt;margin:11pt 0 7pt}h2{font-size:13pt;margin:11pt 0 4pt}p,.intro{font-size:10pt;margin:4pt 0}.note{font-size:9pt}.action{padding:7pt 9pt;margin:8pt 0}
+table{font-size:9.3pt;line-height:1.28;margin:6pt 0}thead th,th small{font-size:8.5pt}td,th{padding:5.5pt 6pt}tr,.risk,.action{break-inside:avoid}.risk{padding:8pt 10pt;margin-top:10pt}.risk p,.wrap p{font-size:9.5pt;margin:4pt 0}.wrap{gap:14pt;margin-top:11pt}.wrap h2{margin-bottom:4pt}ol{margin:4pt 0;padding-left:14pt}li{margin:3pt 0}footer{margin-top:10pt;padding-top:6pt}footer a,details{display:none}a{color:inherit}
+}
+@media print{#delivery .wrap{margin-top:7pt}#delivery .wrap h2{margin:0 0 3pt}#delivery footer{margin-top:6pt;padding-top:4pt}#delivery .action{margin:6pt 0;padding:5pt 8pt}#delivery .page-title{margin:9pt 0 5pt}}
+
+.problems th:first-child{width:21%}.problems th:nth-child(2){width:41%}
+@media screen and (max-width:720px){.problems td:nth-child(2):before{content:"What we face"}.problems td:nth-child(3):before{content:"How to address it"}}
+@media print{#delivery .problems td,#delivery .problems th{padding:5pt 6pt}#delivery h2:not(.page-title){margin:9pt 0 4pt}#delivery .action{margin-top:9pt}#delivery ol li{margin-bottom:4pt}}
+</style>
+</head>
+<body>
+<main>
+<article class="sheet" id="overview">
+<div class="strap"><span class="brand"><svg aria-hidden="true" viewbox="0 0 32 32"><circle cx="16" cy="16" fill="#006b58" r="15"></circle><g fill="none" stroke="white" transform="rotate(32 16 16)"><path d="M16 1v30" stroke-width="1.6"></path><path d="M13 2v28M19 2v28" stroke-dasharray="2 2"></path></g></svg>Project lead brief</span><span>For review</span></div>
+<h1>CricDRS development plan</h1>
+<h2>Project overview</h2>
+<p class="intro">CricDRS uses video from the main umpire’s camera to review cricket deliveries. The goal is to make automatic calls when the footage establishes the required facts. When it cannot, CricDRS should show <strong>NO CALL</strong>, explain what is missing and open the relevant replay.</p>
+<p class="action"><strong>Recommendation.</strong> Start a recorded-video pilot with the existing camera. Measure LBW performance while building caught-behind review and wide-ball checks in parallel. Use the pilot to decide where a second camera would help most.</p>
+<h2>What has been done</h2>
+<p>The prototype processes batches of clips, calibrates the pitch, tracks the ball, estimates the bounce and renders zoom and 3D replays. It can evaluate leg before wicket (LBW) with reviewed inputs. <strong>No feature has yet been validated for unattended match decisions.</strong></p>
+<p class="note">The code audit recorded 146 passing unit tests. All 25 saved reports with an explicit LBW status withheld a verdict. The reports include repeat attempts, so they cannot establish field accuracy.</p>
+<h2>Feature summary</h2>
+<table aria-label="Current capabilities and remaining work" class="feature">
+<thead><tr><th scope="col">Feature and status</th><th scope="col">Reusable today</th><th scope="col">Next deliverable</th></tr></thead>
+<tbody>
+<tr><th scope="row">LBW<small>Partial</small></th><td>Flight tracking, 3D projection, zoom and conditional rules.</td><td>Measure bounce and projection errors. Verify the first contact, delivery legality and batter position before issuing a call.</td></tr>
+<tr><th scope="row">Caught behind<small>Planned</small></th><td>Bat and pad cues, zoom and audio playback.</td><td>Show contact and keeper reception separately. Verify the edge, carry and completed catch.</td></tr>
+<tr><th scope="row">Stumping<small>Planned</small></th><td>Crease lines, batter stance and stump movement.</td><td>Compare loss of ground with the keeper breaking the wicket. Check run intent and delivery eligibility.</td></tr>
+<tr><th scope="row">Run-out<small>Planned</small></th><td>Crease and wicket landmarks.</td><td>Share stumping’s timing logic. Identify the runner and end, then check grounding and how the wicket was broken.</td></tr>
+<tr><th scope="row">Wide ball<small>Planned</small></th><td>Ball locations and stance estimates.</td><td>Track the ball past the striker. Apply movement, reach, contact and no-ball exceptions under the chosen rules.</td></tr>
+<tr><th scope="row">No-ball<small>Manual input</small></th><td>Line geometry, pose estimates and flight fitting.</td><td>Detect visible foot faults, high full tosses and irregular bounces. Keep hidden or untested infringements unresolved.</td></tr>
+</tbody>
+</table>
+<aside class="risk">
+<h2>Commercial release blockers</h2>
+<p><strong>Calibration model rights.</strong> The project lacks documented commercial permissions for both the primary and backup calibration models. Obtain written clearance or replace the affected models and retest calibration, zoom and LBW.</p>
+<p><strong>YOLO26 licensing.</strong> The ball and pose models carry AGPL-3.0 notices. Ask the licensing owner to confirm coverage for the intended deployment, including the runtime. For a closed-source product, evaluate Enterprise licensing or replacement before committing to launch. <a href="https://www.ultralytics.com/license">Ultralytics guidance</a> · <a href="https://github.com/ultralytics/ultralytics/blob/main/LICENSE">Licence terms</a></p>
+</aside>
+<footer><span>CricDRS   /   01   Project status</span><a href="#delivery">Challenges and pilot decisions ↓</a></footer>
+</article>
+<article class="sheet" id="delivery">
+<div class="strap"><span class="brand">CricDRS   /   Pilot plan</span><span>Pilot scope for review</span></div>
+<h2 class="page-title" id="challenges">Challenges</h2>
+<div class="issues">
+
+<table aria-label="Current challenges and proposed responses" class="problems"><thead><tr><th scope="col">Challenge</th><th scope="col">What we face</th><th scope="col">How to address it</th></tr></thead><tbody>
+<tr><th scope="row">Tracking and zoom</th><td>Of 23 saved attempts with unavailable tracking, 15 failed on incoming flight and eight on calibration. Zooming can crop out reference lines.</td><td>Record with a fixed view. Compare failure causes on unique deliveries and recheck calibration after any zoom.</td></tr>
+<tr><th scope="row">One camera</th><td>The batter or umpire can hide the keeper, bails, grounded bat or bowler’s heel. We lack verified footage of the same ball from two angles.</td><td>Log which events are hidden. Trial a second camera at the end that accounts for most unresolved calls.</td></tr>
+<tr><th scope="row">Contact and control</th><td>The current system cannot reliably tell bat first from pad first. A sound alone cannot establish a fair catch.</td><td>Review original audio with the contact frames. Check the keeper’s control separately and withhold uncertain decisions.</td></tr>
+<tr><th scope="row">Validation data</th><td>The 26 available video files may include different edits of the same delivery. We lack an independently labelled test set for all six features.</td><td>Group edits, collect both batting hands and close calls, then ask two umpires to label unseen deliveries independently.</td></tr>
+</tbody></table></div><h2>Decisions requested from the project lead</h2>
+<ol>
+<li><strong>Confirm scope and rules.</strong> Select the competition, local variations and source of match context for the main-camera pilot.</li>
+<li><strong>Assign the team.</strong> Confirm engineering capacity, a footage owner and two independent reviewers. Verify permission to use recordings for training and evaluation.</li>
+<li><strong>Assign a licensing owner.</strong> Verify coverage for the calibration and YOLO models. Request a replacement proposal where rights remain unclear.</li>
+</ol>
+
+<h2>Pilot milestones</h2>
+
+<ol class="steps">
+<li><strong>Measure and demonstrate.</strong> Identify the leading LBW failure on unique deliveries. Demonstrate the fix alongside linked zoom and keeper replays.</li>
+<li><strong>Integrate the checks.</strong> Test wides and visible no-ball faults. Share contact detection across LBW and catches, and wicket timing across stumping and run-out.</li>
+<li><strong>Evaluate each feature.</strong> Compare predictions with independent reviews without affecting play. Keep features that miss the agreed limits in replay-only mode.</li>
+</ol>
+
+<div class="action"><strong>What to report.</strong> For each feature, show the share of eligible cases answered, wrong calls, false dismissals and missed dismissals. Separate missing evidence from processing errors. Use these results to decide which features can progress.</div>
+<details><summary>Evidence behind the plan and further reading</summary>
+<p><strong>Audit scope.</strong> The available project contained 26 sample files and 51 historical attempts across 21 filenames. Of 23 unavailable tracks, 15 stopped during incoming flight and eight during camera calibration. Use these findings to prioritize investigation. Count unique deliveries in the pilot.</p>
+<p><strong>Rules.</strong> Confirm the applicable edition of the <a href="https://www.lords.org/mcc/about-the-laws-of-cricket">MCC Laws</a> and any <a href="https://www.icc-cricket.com/about/cricket/rules-and-regulations/playing-conditions">competition playing conditions</a>. In particular, the reference for batter movement can vary by format. <a href="https://www.icc-cricket.com/news/key-changes-across-formats-with-new-icc-playing-conditions">ICC explanation of changes</a>.</p>
+<p><strong>Technical choices.</strong> Test audio against visible contact on the same deliveries before relying on it for edge detection. Evaluate the two views independently before combining trajectories. <a href="https://journals.tubitak.gov.tr/elektrik/vol27/iss6/7/">Cricket contact-sound study</a> · <a href="https://research.google/pubs/wireless-software-synchronization-of-multiple-distributed-cameras/">Multi-camera timing research</a>.</p>
+</details>
+<footer><span>CricDRS   /   02   Pilot plan</span><a href="#overview">Back to project status ↑</a></footer>
+</article>
+</main>
+</body>
+</html>
