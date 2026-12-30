@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 
 from .inference import InferenceDevice, YoloDetector
+from .ball_input import stack_ball_frames
 
 from .bundle import check_bundle
 from .lens import source_pixels
@@ -167,7 +168,7 @@ def crop_at(frame, base, size, pixels):
                           borderMode=cv2.BORDER_REPLICATE)
 
 
-def collect(video, bases, sizes, fps, weights, runtime=None):
+def collect(video, bases, sizes, fps, weights, runtime=None, ball_input="rgb"):
     """Use the existing ball checkpoint on small stabilized crops, at up to 30 Hz."""
     step = max(1, round(fps/30))
     model = None
@@ -193,21 +194,37 @@ def collect(video, bases, sizes, fps, weights, runtime=None):
         batch.clear()
         ids.clear()
 
-    for i, frame in enumerate(read_frames(video)):
+    stream = iter(read_frames(video))
+    current = next(stream, None)
+    previous = None
+    i = 0
+    while current is not None:
+        following = next(stream, None)
         base, size = bases[i], sizes[i]
-        if not (0 <= base[0] < frame.shape[1] and 0 < base[1] < frame.shape[0]):
+        if not (0 <= base[0] < current.shape[1] and 0 < base[1] < current.shape[0]):
             prev = None
+            previous, current, i = current, following, i + 1
             continue
-        patch = crop_at(frame, base, size, 320)
+        patch = crop_at(current, base, size, 320)
         gray = cv2.cvtColor(patch[78:245, 98:222], cv2.COLOR_BGR2GRAY)
         if prev is not None:
             motion[i] = np.mean(cv2.absdiff(gray, prev) > 28)
         prev = gray
         if model and i % step == 0:
             ids.append(i)
-            batch.append(patch)
+            if ball_input == "3frame":
+                before = previous if previous is not None else current
+                after = following if following is not None else current
+                batch.append(stack_ball_frames(
+                    crop_at(before, base, size, 320),
+                    patch,
+                    crop_at(after, base, size, 320),
+                ))
+            else:
+                batch.append(patch)
             if len(batch) == 4:
                 flush()
+        previous, current, i = current, following, i + 1
     flush()
     return rows, motion
 
@@ -352,7 +369,7 @@ def elevated_approach(rows, fps, count):
 
 def detect(video, count, width, height, fps, calibration, ball, pose,
            force=False, manual=None, center=None, landmarks="auto", pitch_length=DEFAULT_PITCH_LENGTH,
-           device="auto"):
+           device="auto", ball_input="rgb"):
     if manual is not None and center is not None:
         return Target(manual, np.tile(center, (count, 1)), "manual time and centre")
     if manual is None and not force and not (calibration and ball):
@@ -371,7 +388,8 @@ def detect(video, count, width, height, fps, calibration, ball, pose,
             raise ValueError("Could not locate the striker's wicket. Use --force-zoom or manual controls.")
         # Forced mode skips expensive ball inference. Estimate timing from
         # stabilized swing activity when the caller explicitly requests a zoom.
-        rows, motion = collect(video, bases, sizes, fps, None if force else ball, runtime)
+        rows, motion = collect(video, bases, sizes, fps, None if force else ball, runtime,
+                               ball_input=ball_input)
         if force:
             activity = smooth(motion[:, None], fps)[:, 0]
             impact = int(np.argmax(activity)) if activity.max() > .008 else count//2

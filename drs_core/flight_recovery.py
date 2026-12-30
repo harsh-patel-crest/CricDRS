@@ -116,7 +116,10 @@ def _search(frames, cal, timing, perc, index, center, diameter, report, refine=F
         magnification = int(np.clip(round(target_size/diameter), 2, 4))
         for scale in ([magnification] if refine else [1, magnification]):
             if scale*max(patch.shape[:2]) <= 1024:
-                hits.extend(detector_hits(perc, patch, rect, scale, diameter, index, diff))
+                args = (perc, patch, rect, scale, diameter, index, diff)
+                hits.extend(detector_hits(*args, frames=frames)
+                            if getattr(perc, "ball_input", "rgb") == "3frame"
+                            else detector_hits(*args))
                 scales.append(scale)
     hits = merge_hits(hits, diameter)
     report.setdefault("turn_search", []).append(dict(

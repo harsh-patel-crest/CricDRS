@@ -34,6 +34,8 @@ def main(argv=None):
     ap.add_argument("--cal-model", default="downloads/calibration.tflite", help="Stump keypoint TFLite model")
     ap.add_argument("--cal-fallback", help="Retry rejected poses with this model (default: sibling calibrationLarge.tflite)")
     ap.add_argument("--ball-model", default=None, help="Ball YOLO weights (e.g. yolo26x.pt; default: HF cricket-ball-yolo)")
+    ap.add_argument("--ball-input", choices=["rgb", "3frame"], default="rgb",
+                    help="Ball detector input mode")
     ap.add_argument("--pitch-length", type=float, default=DEFAULT_PITCH_LENGTH, help="Pitch length in meters (ICC=20.1168)")
     ap.add_argument("--batter-hand", default=None, choices=["RHB", "LHB"], help="Batter handedness")
     ap.add_argument("--frame-stride", type=int, default=1, help="Pass 1 frame stride (e.g. 2 for 60fps clips)")
@@ -87,6 +89,7 @@ def main(argv=None):
         ap.error("Prefix must be a file name")
     args.prefix = args.prefix or os.path.splitext(os.path.basename(args.video))[0]
 
+    print(f"[Ball] Input mode: {args.ball_input}", flush=True)
     t0 = time.time()
     os.makedirs(args.out_dir, exist_ok=True)
     if args.review_mode == "runout":
@@ -127,6 +130,8 @@ def review_video(args, report, status, fit=None, estimate=False):
 
 
 def run_delivery(args, t0, json_path, report):
+    ball_input = getattr(args, "ball_input", "rgb")
+    report["ball_input"] = ball_input
 
     runtime = None
     if not args.calibration_only:
@@ -248,7 +253,8 @@ def run_delivery(args, t0, json_path, report):
             print(f"[Trajectory] Using local pose checkpoint {pose_file}")
     # Layer 2: Two-Pass Multi-Hypothesis 2D Ball Perception
     from drs_core.perception import TwoPassBallPerception
-    perc = TwoPassBallPerception(ball_weights=args.ball_model, pose_weights=args.pose_model, runtime=runtime)
+    perc = TwoPassBallPerception(ball_weights=args.ball_model, pose_weights=args.pose_model,
+                                 runtime=runtime, ball_input=ball_input)
     if args.review_mode in ("auto", "wide") and args.pose_model:
         # A failed trajectory can still yield an independent pre-delivery stance.
         args._wide_context = dict(frames=frames, cal=cal, timing=timing, pose=perc.pose_model)
@@ -330,7 +336,8 @@ def run_delivery(args, t0, json_path, report):
             "settings": {"camera": args.camera, "camera_profile": profile,
                          "filter_static": args.filter_static, "trim_tail": args.trim_tail,
                          "frame_range": args.frame_range, "frame_stride": args.frame_stride,
-                         "pose_model": args.pose_model, "cal_model": args.cal_model},
+                         "pose_model": args.pose_model, "cal_model": args.cal_model,
+                         "ball_input": ball_input},
             "video": os.path.basename(args.video),
             "ball_model": perc.ball_weights,
             "pitch_length_m": args.pitch_length,

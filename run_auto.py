@@ -41,16 +41,19 @@ def assess(video, directory, args):
         return review_clip(video, directory, stem, args)
     result = {"video": str(video), "folder": str(directory), "drs": "ERROR", "zoom": "ERROR"}
     bundle = directory / f"{stem}_bundle.json"
-    models = args.model_dir
-    cal, ball = models / "calibration.tflite", models / "best.pt"
+    models = Path(args.model_dir)
+    cal = Path(args.cal_model) if getattr(args, "cal_model", None) else models / "calibration.tflite"
+    ball = Path(args.ball_model) if getattr(args, "ball_model", None) else models / "best.pt"
     missing = [str(p) for p in (cal,ball) if not p.is_file()]
     if missing:
         result["reason"] = "Missing model files " + ", ".join(missing)
         result["advice"] = "Select the folder containing the checkpoints with --model-dir."
         return result
     device = getattr(args, "device", "auto")
+    ball_input = getattr(args, "ball_input", "rgb")
     command = ["--device", device, "--video", str(video), "--out-dir", str(directory), "--cal-model", str(cal),
                "--ball-model", str(ball),
+               "--ball-input", ball_input,
                "--pitch-length", str(args.pitch_length), "--save-calibration",
                "--allow-estimated", "--width", str(args.width), "--lens", args.lens]
     if args.batter_hand:
@@ -126,7 +129,8 @@ def assess(video, directory, args):
         result.update(reason=f"{type(exc).__name__} {exc}", advice=advice("error"))
 
     zoom = ["--device", device, "--video", str(video), "--model-dir", str(models), "--pitch-length", str(args.pitch_length),
-            "--output", str(directory / f"{stem}_zoom.mp4")]
+            "--output", str(directory / f"{stem}_zoom.mp4"),
+            "--ball-input", ball_input, "--cal-model", str(cal), "--ball-model", str(ball)]
     image_only = False
     wide = result.get("reviews", {}).get("wide", {})
     wide_zoom = False
@@ -178,8 +182,18 @@ def main(argv=None):
     parser.add_argument("source", type=Path, help="One video or a directory of individual deliveries")
     parser.add_argument("--check", action="store_true", help="Run inference without encoding MP4s")
     parser.add_argument("--lens", default="auto", help="auto, off, or a matching lens profile JSON")
-    parser.add_argument("--out-dir", type=Path, default=Path("output"))
-    parser.add_argument("--model-dir", type=Path, default=Path(__file__).resolve().parent/"downloads")
+    parser.add_argument("--out-dir", type=Path, default=Path("output"),
+                        help="Folder for the new review-* report and output files")
+    parser.add_argument("--model-dir", type=Path, default=Path(__file__).resolve().parent/"downloads",
+                        help="Folder containing default calibration.tflite and best.pt models")
+    parser.add_argument("--ball-model", type=Path, default=None,
+                        help="Ball YOLO weights file. Default: <model-dir>/best.pt")
+    parser.add_argument("--ball-input", choices=("rgb", "3frame"), default="rgb",
+                        help="Ball detector input mode")
+    parser.add_argument("--cal-model", type=Path, default=None,
+                        help="Stump/crease calibration model file. Default: <model-dir>/calibration.tflite")
+    parser.add_argument("--limit", type=int, default=None,
+                        help="Process at most this many clips from a folder, in sorted filename order")
     parser.add_argument("--pitch-length", type=float, default=DEFAULT_PITCH_LENGTH)
     parser.add_argument("--batter-hand", choices=("RHB","LHB"))
     add_review_args(parser)
@@ -194,7 +208,11 @@ def main(argv=None):
         parser.error("--capture-fps must be finite and positive")
     if not 0 < args.pitch_length < float("inf") or args.width < 180 or args.width % 18:
         parser.error("Use a positive pitch length and a width divisible by 18 of at least 180.")
+    if args.limit is not None and args.limit < 1:
+        parser.error("--limit must be at least 1.")
     clips = inputs(args.source.resolve())
+    if args.limit is not None:
+        clips = clips[:args.limit]
     if len(clips)>1 and (args.break_frame is not None or args.wide_passed or args.wide_body_contact or args.release_legs_m
                          or args.crossing_legs_m or args.wide_release_frame is not None
                          or args.short_balls_before is not None or args.batter_height_m or args.shoulder_height_m
@@ -205,6 +223,7 @@ def main(argv=None):
     if not clips:
         parser.error("No input videos found. Supply a file or a folder containing delivery clips.")
     args.out_dir.mkdir(parents=True,exist_ok=True)
+    print(f"[Auto] Ball input mode: {args.ball_input}", flush=True)
     root = Path(mkdtemp(prefix="review-", dir=args.out_dir.resolve()))
     report = root/"results.json"
     results = []
@@ -215,6 +234,7 @@ def main(argv=None):
         result = assess(video,directory,args)
         results.append(result)
         report.write_text(json.dumps(dict(check_only=args.check, batter_hand=args.batter_hand,
+                                          ball_input=args.ball_input,
                                           pitch_length_m=args.pitch_length, clips=results),
                                      indent=2,allow_nan=False), encoding="utf8")
         if args.review_mode == "runout":

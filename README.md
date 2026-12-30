@@ -68,7 +68,7 @@ GPU inference covers ball detection, recovery crops, pose and automatic zoom det
 
 ## Start with one file or a folder
 
-Put the trusted model files in the project's `downloads` folder. The automatic runner requires `calibration.tflite` and `best.pt`. Keep `calibrationLarge.tflite` and `yolov8n-pose.pt` there too if available. Supply `--model-dir "D:\models"` to use an existing folder. Use Python with the packages in requirements.txt installed.
+Put the trusted model files in the project's `downloads` folder. The automatic runner requires `calibration.tflite` and `best.pt`. Keep `calibrationLarge.tflite` and `yolov8n-pose.pt` there too if available. Supply `--model-dir "D:\models"` to use an existing folder, or pass individual files with `--ball-model "D:\models\my-ball.pt"` and `--cal-model "D:\models\my-calibration.tflite"`. Without those flags, `run_auto.py` uses `<model-dir>/best.pt` and `<model-dir>/calibration.tflite`. Use Python with the packages in requirements.txt installed.
 
 From the project directory, run one of these commands.
 
@@ -77,6 +77,19 @@ python run_auto.py "$HOME\Downloads\new-v2.mp4"
 python run_auto.py "$HOME\Downloads\new-v2.mp4" --check
 python run_auto.py samples --check
 python run_auto.py samples
+~~~
+
+To pass your own video or folder, give its path as the first argument. To store results somewhere else, add `--out-dir "D:\reviews"`; each run still creates a new `review-*` folder inside it. To process only the first ten sorted clips in a folder, add `--limit 10`. For example:
+
+~~~powershell
+python run_auto.py "D:\videos\my-delivery.mp4" --out-dir "D:\reviews" --ball-model "D:\models\custom-best.pt"
+python run_auto.py "D:\videos\match-clips" --limit 10 --out-dir "D:\reviews" --check
+~~~
+
+Use `--ball-input 3frame` only with ball checkpoints trained on three stacked grayscale frames (previous, current, next in B, G, R order). The default `--ball-input rgb` keeps the existing single-color-frame detector input unchanged. The same flag is available on `run_drs_poc.py` and `run_zoom.py` and is forwarded by `run_auto.py` to both pipelines.
+
+~~~powershell
+python run_auto.py samples --limit 10 --ball-model "models\cricket-ball-yolo26s-p2-3frame.pt" --ball-input 3frame
 ~~~
 
 The first command runs the delivery and saves supported outputs. The second runs the camera, ball, trajectory and zoom checks without encoding videos. It still performs inference, which can take several minutes per clip on CPU. For a faster camera-only test, use `run_drs_poc.py --calibration-only` as described below. A camera-only pass says nothing about whether the ball can be tracked.
