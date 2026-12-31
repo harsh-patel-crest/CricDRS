@@ -56,3 +56,42 @@ class TrajectoryPipelineTests(TestCase):
         visual.update(incoming=14, outgoing=4, status="observed rebound", bounce_frame=13)
         path = build_trajectory(visual, timing, 480, 320)
         self.assertIsNone(path["bounce_frame"])
+
+    def test_record_replay_estimate_does_not_mutate_visual_or_trajectory(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        import cv2
+        from drs_core.recovery_video import render_review
+        from drs_core.visual_recovery import record_replay_estimate, record_visual
+
+        times = np.arange(20) / 30.0
+        timing = dict(t_true=times, is_dup=np.zeros(20, bool), effective_fps=30.0)
+        track = dict(
+            incoming=[dict(frame=i, u=80 + i * 6, v=40 + i * 8 + 0.3 * i * i,
+                           conf=0.9, source="winA") for i in range(12) if i != 6],
+            outgoing=[],
+            bounce_frame=None,
+        )
+        report = {}
+        record_visual(track, report, timing, dict(W=400, H=300))
+        vis_before = deepcopy(report["visual"])
+        tr_before = deepcopy(report["trajectory_2d"])
+        est = record_replay_estimate(report, 30.0, 20)
+        self.assertIsNotNone(est)
+        self.assertEqual(est["mode"], "no_bounce_candidate")
+        self.assertTrue(len(est["estimated"]) > 0)
+        self.assertEqual(report["visual"], vis_before)
+        self.assertEqual(report["trajectory_2d"], tr_before)
+        json.dumps(report, allow_nan=False)
+
+        frames = [np.zeros((300, 400, 3), np.uint8) for _ in range(20)]
+        with TemporaryDirectory() as folder:
+            out_mp4 = Path(folder) / "overlay.mp4"
+            render_review(frames, 30.0, None, report, "2D", out_mp4, overlay={})
+            self.assertTrue(out_mp4.is_file() and out_mp4.stat().st_size > 0)
+            cap = cv2.VideoCapture(str(out_mp4))
+            try:
+                self.assertGreater(int(cap.get(cv2.CAP_PROP_FRAME_COUNT)), 0)
+            finally:
+                cap.release()
+        self.assertEqual(report["trajectory_2d"], tr_before)

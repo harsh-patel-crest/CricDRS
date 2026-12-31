@@ -96,3 +96,34 @@ class VisualRecoveryTests(TestCase):
         self.assertEqual(int(crop[0, 0, 1]), 120)
         self.assertEqual(int(crop[0, 0, 2]), 210)
 
+    def test_incoming_gap_triggers_needs_zoom_and_searches_gap_first(self):
+        cal, timing, first, bounce, _ = generated_delivery(30)
+        k = int(bounce * 30)
+        # Drop 3 consecutive incoming frames to create a > 0.10s gap before lead[-1].
+        gap_frames = [k - 3, k - 2, k - 1]
+        lead = [first[i][0] for i in range(k + 1) if i not in gap_frames]
+        out = [first[i][0] for i in range(k + 1, k + 5)]
+        track = dict(incoming=lead, outgoing=out, bounce_frame=k)
+        self.assertTrue(needs_zoom(track, timing))
+        self.assertTrue(needs_zoom(track, timing, cal=cal, window=(0, k + 8)))
+        report = {}
+        candidates = {p["frame"]: [p] for p in lead + out}
+        with patch("drs_core.visual_recovery._search", return_value=[]) as search, \
+             patch("drs_core.visual_recovery.visual_flight", return_value=track):
+            zoom_turn([None] * 30, cal, timing, candidates, object(), track, report, (0, k + 8))
+        searched_frames = [call.args[4] for call in search.call_args_list]
+        self.assertEqual(searched_frames[:3], gap_frames)
+        self.assertTrue(all(k - 3 <= f <= k - 1 for f in searched_frames[:3]))
+
+    def test_turns_rejections_log_without_changing_results(self):
+        from drs_core.elevated import turns
+        cal, timing, first, bounce, _ = generated_delivery(30)
+        k = int(bounce * 30)
+        chain = [first[i][0] for i in range(k + 4) if i not in (k - 3, k - 2, k - 1)]
+        base = list(turns(chain, cal, timing, RK4DragPhysicsDRS().pitch_length_m))
+        rejects = []
+        logged = list(turns(chain, cal, timing, RK4DragPhysicsDRS().pitch_length_m, rejections=rejects))
+        self.assertEqual(len(base), len(logged))
+        self.assertTrue(any("max_gap" in r["reason"] for r in rejects))
+        json.dumps(rejects, allow_nan=False)
+

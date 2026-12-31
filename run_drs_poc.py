@@ -310,6 +310,11 @@ def run_delivery(args, t0, json_path, report):
         drs, pad_info = analyze(args, met, frames, cal, fps, timing, perc, solver, cands1, frange, report)
     finally:
         if not args.check:
+            from drs_core.visual_recovery import record_replay_estimate
+            try:
+                record_replay_estimate(report, fps, len(frames))
+            except (TypeError, ValueError, RuntimeError) as exc:
+                report["replay_estimate_error"] = str(exc)
             path = Path(args.out_dir) / f"{args.prefix}_overlay.mp4"
             try:
                 render_review(frames, fps, cal, report, "2D", path, drs, overlay=cands1)
@@ -319,6 +324,12 @@ def run_delivery(args, t0, json_path, report):
             else:
                 report["overlay"] = path.name
                 print(f"[Ball overlay] {path}")
+        else:
+            from drs_core.visual_recovery import record_replay_estimate
+            try:
+                record_replay_estimate(report, fps, len(frames))
+            except (TypeError, ValueError, RuntimeError) as exc:
+                report["replay_estimate_error"] = str(exc)
     if drs is not None:
         print(f"[Joint] bounce {drs['t_bounce_abs']:.4f}s | Y={drs['r_bounce'][1]:.2f}m | "
               f"{drs['n_pre_inliers']} pre, {drs['n_post_inliers']} post | "
@@ -338,9 +349,11 @@ def run_delivery(args, t0, json_path, report):
             print(f"[Pitching] {bounce['line']} | lateral +/-{dx:.3f} m | length +/-{dy:.3f} m")
         if flight.get("projection_check"):
             print(f"[Projection] {flight['projection_check']}")
-        view = replay_review(flight,cal)
+        view = replay_review(flight,cal,timing)
         report["replay"] = dict(cards=view.display_cards, basis=view.basis, freeze_frame=int(view.frame),
                                 contact_m=None if view.marker is None else view.marker.tolist())
+        if view.video_frame is not None:
+            report["replay"]["video_freeze_frame"] = int(view.video_frame)
         print(f"[Replay] F{view.frame} | {view.basis} | {view.display_cards}")
     if drs is None:
         status = "ESTIMATED"
@@ -358,6 +371,18 @@ def run_delivery(args, t0, json_path, report):
         if "wide" in extra["reviews"]:
             from drs_core.wide_replay import save_wide_replay
             save_wide_replay(extra, frames, cal, timing, args.out_dir, args.prefix, drs, args.width)
+
+    # Decide estimated 3D skip before writing bundle JSON so telemetry matches disk.
+    skip_estimated_3d = False
+    if drs is None and "curves_3d" in report.get("estimate", {}):
+        from drs_core.portrait import MAX_ESTIMATED_BOUNCE_MARGIN_M, estimated_bounce_margin_too_high
+        if estimated_bounce_margin_too_high(report["estimate"]):
+            skip_estimated_3d = True
+            margin_y = float(report["estimate"]["bounce_review"]["margin_xy_m"][1])
+            report["estimated_3d_skipped"] = (
+                f"Bounce-length uncertainty {margin_y:.2f} m exceeds "
+                f"{MAX_ESTIMATED_BOUNCE_MARGIN_M:.1f} m; use 2D overlay instead"
+            )
 
     # Layer 5: Render Broadcast MP4, 4-Panel Engineering Diagnostics, Interactive 3D Studio & JSON
     mp4_path = os.path.join(args.out_dir, f"{args.prefix}_fulltrack_replay.mp4")
@@ -410,9 +435,12 @@ def run_delivery(args, t0, json_path, report):
     if drs is None:
         estimate = report["estimate"]
         if "curves_3d" in estimate:
-            path = Path(args.out_dir) / f"{args.prefix}_estimated_3d.mp4"
-            render_broadcast_drs_video(frames, cal, timing, estimate, path, out_width=args.width)
-            print(f"[Estimated 3D] {path}")
+            if skip_estimated_3d:
+                print(f"[Estimated 3D skipped] {report['estimated_3d_skipped']}")
+            else:
+                path = Path(args.out_dir) / f"{args.prefix}_estimated_3d.mp4"
+                render_broadcast_drs_video(frames, cal, timing, estimate, path, out_width=args.width)
+                print(f"[Estimated 3D] {path}")
         else:
             review_video(args, report, status, estimate=True)
         print(f"[Estimated only] No verdict. Original fit rejected: {report['failure']}")

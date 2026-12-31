@@ -282,28 +282,51 @@ def recover_flight(frames, cal, timing, first, perc, solver, report, allow_estim
     if len(eligible) < len(paths):
         report["disjoint_paths_rejected"] = len(paths)-len(eligible)
     seeds = [(score, path, size, []) for score, path, size in eligible[:4]]
+    def _log_rejection(**entry):
+        report.setdefault("turn_rejections", []).append(entry)
+
     if visual and len(visual["incoming"]) >= 5:
         path, post = visual["incoming"], visual["outgoing"]
         end = (post or path)[-1]["frame"]
-        if same_approach(path, timing["t_true"], report) and continuous(cal, path[0]["frame"], end):
+        if not same_approach(path, timing["t_true"], report):
+            _log_rejection(stage="visual_seed", reason="outside_delivery_window",
+                           seed_frame=int(path[-1]["frame"]))
+        elif not continuous(cal, path[0]["frame"], end):
+            _log_rejection(stage="visual_seed", reason="discontinuous_pose",
+                           seed_frame=int(path[-1]["frame"]))
+        else:
             ground = ground_point(path[-1], cal)
-            if ground is not None:
+            if ground is None:
+                _log_rejection(stage="visual_seed", reason="no_ground_point",
+                               seed_frame=int(path[-1]["frame"]))
+            else:
                 seeds.insert(0, (sum(1+p["conf"] for p in path), path, ground[1], post))
                 report["visual_seed_frame"] = int(path[-1]["frame"])
     for score, path, size, reverse in seeds:
         lead = _fill_incoming(frames, cal, timing, perc, path, size, report)
         branches = departures(frames, cal, timing, first, perc, lead, size, report)
         trials = ([reverse] if reverse else []) + branches[:4]
+        seed_frame = int(lead[-1]["frame"])
         for run in trials:
+            run_kind = "visual" if run is reverse else "branch"
             chain = lead + run
             # The last descending sample may be just before, exactly at,
             # or just after the actual bounce.
-            candidates = [item for item in turns(chain, cal, timing, length)
+            local_rejects = []
+            candidates = [item for item in turns(chain, cal, timing, length, rejections=local_rejects)
                           if abs(item[0]-len(lead)) <= 1]
+            for entry in local_rejects:
+                if entry["split"] is None or abs(entry["split"] - len(lead)) <= 1:
+                    _log_rejection(**entry, seed_frame=seed_frame, run_kind=run_kind)
+            if not candidates:
+                _log_rejection(stage="no_turns", reason="no_candidate_near_seed",
+                               seed_frame=seed_frame, run_kind=run_kind,
+                               lead_len=len(lead), run_len=len(run))
             visual_retries = 0
             for split, hit, bounce, error in sorted(candidates, key=lambda item: item[3]):
                 post = [p for p in run if timing["t_true"][p["frame"]] > hit+.005]
-                if sum(p["source"] in DETECTOR_SOURCES for p in post) >= 3:
+                post_det_n = sum(p["source"] in DETECTOR_SOURCES for p in post)
+                if post_det_n >= 3:
                     pre = anchored_fit(chain[:split], hit, bounce, cal, timing, solver)
                     if pre is not None:
                         trial = {p["frame"]: [p] for p in chain}
@@ -311,15 +334,25 @@ def recover_flight(frames, cal, timing, first, perc, solver, report, allow_estim
                             fit = solver.fit_joint_drs(dict(pre, full_chain=chain), trial, cal, timing)
                         except TrackingUnavailable as exc:
                             report["turn_fit_failure"] = str(exc)
+                            _log_rejection(stage="fit_joint_drs", reason=str(exc),
+                                           split=int(split), seed_frame=seed_frame, run_kind=run_kind)
                         else:
                             if run is reverse:
                                 report["visual_joint_recovery"] = True
                             report["independent_turn"] = int(lead[-1]["frame"])
                             return fit, None
+                    else:
+                        _log_rejection(stage="anchored_fit", reason="returned_none",
+                                       split=int(split), seed_frame=seed_frame, run_kind=run_kind)
+                else:
+                    _log_rejection(stage="post_count", reason="fewer_than_3_post_detectors",
+                                   split=int(split), post_det=int(post_det_n),
+                                   seed_frame=seed_frame, run_kind=run_kind)
                 if run is reverse and visual_retries < 3:
                     chain_post = [p for p in chain[split:]
                                   if timing["t_true"][p["frame"]] > hit + .005]
-                    if sum(p["source"] in DETECTOR_SOURCES for p in chain_post) >= 3:
+                    chain_post_det_n = sum(p["source"] in DETECTOR_SOURCES for p in chain_post)
+                    if chain_post_det_n >= 3:
                         visual_retries += 1
                         fit = retry_visual_fit(chain, split, hit, bounce, cal, timing, solver)
                         if fit is not None:
@@ -328,6 +361,12 @@ def recover_flight(frames, cal, timing, first, perc, solver, report, allow_estim
                             report["observed_velocity_recovery"] = True
                             report["independent_turn"] = int(lead[-1]["frame"])
                             return fit, None
+                        _log_rejection(stage="retry_visual_fit", reason="returned_none",
+                                       split=int(split), seed_frame=seed_frame, run_kind=run_kind)
+                    else:
+                        _log_rejection(stage="retry_visual_fit", reason="fewer_than_3_post_detectors",
+                                       split=int(split), post_det=int(chain_post_det_n),
+                                       seed_frame=seed_frame, run_kind=run_kind)
                 if allow_estimated and post and (review is None or score+len(post) > review[0]):
                     estimate = estimate_flight(lead, post, hit, bounce, cal, timing, solver)
                     if estimate:

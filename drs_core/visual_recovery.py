@@ -1,7 +1,8 @@
 """Image-space association and bounded zoom searches, independent of the 3D verdict."""
 import numpy as np
 
-from .flight_recovery import _search, _xy, continuous
+from .elevated import plane_map, stabilize
+from .flight_recovery import _map, _search, _xy, continuous
 from .physics_drs import DETECTOR_SOURCES, MAX_OBSERVATION_GAP
 from .visual_flight import visual_flight
 
@@ -25,13 +26,58 @@ def record_visual(track, report, timing=None, cal=None):
             report["visual"], timing, cal["W"], cal["H"])
 
 
+def _incoming_gap_brackets(lead, timing, cal=None, window=None):
+    """Return unsearched non-dup frames inside incoming gaps > MAX_OBSERVATION_GAP."""
+    if len(lead) < 2:
+        return [], {}
+    if cal is not None and cal.get("alignment_only"):
+        return [], {}
+    times = timing["t_true"]
+    is_dup = timing.get("is_dup")
+    lo = int(window[0]) if window else 0
+    hi = min(len(times) - 1, int(window[1])) if window else len(times) - 1
+    frames = []
+    brackets = {}
+    for a, b in zip(lead, lead[1:]):
+        fa, fb = int(a["frame"]), int(b["frame"])
+        if fa < 0 or fb >= len(times) or fb <= fa:
+            continue
+        if float(times[fb] - times[fa]) <= MAX_OBSERVATION_GAP + 1e-6:
+            continue
+        if cal is not None and not continuous(cal, fa, fb):
+            continue
+        start = max(fa + 1, lo)
+        end = min(fb, hi + 1)
+        for i in range(start, end):
+            if is_dup is not None and is_dup[i]:
+                continue
+            if float(times[fa]) < float(times[i]) < float(times[fb]):
+                frames.append(i)
+                brackets[i] = (a, b)
+    return frames, brackets
+
+
+def _interpolate_bracket(a, b, ti, i, t, cal):
+    """Interpolate a crop center between two detections, compensating camera motion."""
+    ta, tb = float(t[int(a["frame"])]), float(t[int(b["frame"])])
+    alpha = (ti - ta) / (tb - ta) if tb > ta else 0.5
+    if cal is not None and "rvecs" in cal and "tvecs" in cal and "K" in cal:
+        xy, ref = stabilize([a, b], cal)
+        if xy is not None:
+            return _map(xy[0] + alpha * (xy[1] - xy[0]), ref, plane_map(cal, i))
+    return (1.0 - alpha) * _xy(a) + alpha * _xy(b)
+
+
 def needs_zoom(track, timing, cal=None, window=None):
-    """Trigger zoomed turn search for short departures, early gaps, or early drop-offs."""
+    """Trigger zoomed turn search for short departures, incoming/outgoing gaps, or early drop-offs."""
     outgoing = track["outgoing"]
     if len(outgoing) < 3:
         return True
     if not track["incoming"]:
         return False
+    in_gaps, _ = _incoming_gap_brackets(track["incoming"], timing, cal=cal, window=window)
+    if in_gaps:
+        return True
     times = timing["t_true"]
     anchor = times[track["incoming"][-1]["frame"]]
     previous = anchor
@@ -77,13 +123,15 @@ def _merge_zoom_hit(row, hit, min_sep):
     return True
 
 
-def _plan_zoom_frames(lead_last, outgoing, timing, cal, last, max_search):
-    """Prioritize missing gaps near the turn, then early-termination frames."""
+def _plan_zoom_frames(lead, outgoing, timing, cal, last, max_search, window=None):
+    """Prioritize incoming/outgoing gaps near the turn, then early-termination frames."""
     t = timing["t_true"]
     is_dup = timing["is_dup"]
+    lead_last = lead[-1]
     k = int(lead_last["frame"])
     anchor_t = float(t[k])
     existing_out = {int(p["frame"]) for p in outgoing}
+    incoming_gap_frames, brackets = _incoming_gap_brackets(lead, timing, cal=cal, window=window)
     gap_frames = []
     tail_frames = []
     max_frame = min(last, len(t) - 1)
@@ -100,24 +148,25 @@ def _plan_zoom_frames(lead_last, outgoing, timing, cal, last, max_search):
             gap_frames.append(i)
         else:
             tail_frames.append(i)
-    return (gap_frames + tail_frames)[:max_search]
+    return (incoming_gap_frames + gap_frames + tail_frames)[:max_search], brackets
 
 
-def _predict_centers(i, low, speed, outgoing, t, size, cal):
-    """Predict zoomed crop center(s) from outgoing arc when available."""
+def _predict_centers(i, low, speed, outgoing, t, size, cal, bracket=None):
+    """Predict zoomed crop center(s) from bracketing detections or outgoing arc."""
+    if bracket is not None:
+        a, b = bracket
+        return [_interpolate_bracket(a, b, float(t[i]), i, t, cal)]
     elapsed = float(t[i] - t[int(low["frame"])])
     if len(outgoing) >= 2:
         ti = float(t[i])
         before = [p for p in outgoing if int(p["frame"]) < i]
         after = [p for p in outgoing if int(p["frame"]) > i]
-        # Internal gap: linearly interpolate between bracketing real detections.
+        # Internal gap: interpolate between bracketing real detections.
         if before and after:
             a, b = before[-1], after[0]
             ta, tb = float(t[int(a["frame"])]), float(t[int(b["frame"])])
             if tb > ta:
-                alpha = (ti - ta) / (tb - ta)
-                center = (1.0 - alpha) * _xy(a) + alpha * _xy(b)
-                return [center]
+                return [_interpolate_bracket(a, b, ti, i, t, cal)]
         # Early termination: extrapolate gently from the latest outgoing leg.
         if len(before) >= 2:
             a, b = before[-2], before[-1]
@@ -160,14 +209,14 @@ def zoom_turn(frames, cal, timing, first, perc, track, report, window=None):
     fps = float(timing.get("effective_fps") or 30.0)
     max_search = min(14, max(8, round(0.35 * fps)))
     last = min(len(frames) - 1, int(window[1])) if window else len(frames) - 1
-    targets = _plan_zoom_frames(low, outgoing, timing, cal, last, max_search)
+    targets, brackets = _plan_zoom_frames(lead, outgoing, timing, cal, last, max_search, window=window)
 
     # Align both searches on source pixels. Do not mutate first.
     enlarged = {f: list(row) for f, row in first.items()}
     searched = 0
     added_hits = 0
     for i in targets:
-        centers = [c for c in _predict_centers(i, low, speed, outgoing, t, size, cal)
+        centers = [c for c in _predict_centers(i, low, speed, outgoing, t, size, cal, bracket=brackets.get(i))
                    if 0 <= c[0] < cal["W"] and 0 <= c[1] < cal["H"]]
         if not centers:
             continue
@@ -214,3 +263,18 @@ def zoom_turn(frames, cal, timing, first, perc, track, report, window=None):
         return track
     record_visual(revised, report, timing, cal)
     return revised
+
+
+def record_replay_estimate(report, fps, frame_count):
+    """Run the 2D replay estimator strictly for unverified display/export.
+
+    Never mutates ``report["visual"]``, ``report["trajectory_2d"]``, or any
+    3D/LBW solver input.
+    """
+    visual = report.get("visual")
+    if not visual or not visual.get("points"):
+        return None
+    from .replay_estimate import estimate_replay
+    est = estimate_replay(visual["points"], fps, frame_count)
+    report["replay_estimate"] = est
+    return est

@@ -91,6 +91,14 @@ def assess(video, directory, args):
                 result[key] = data[key]
         if "replay" in info:
             result["replay"] = info["replay"]
+        if "replay_estimate" in info:
+            re_info = info["replay_estimate"]
+            result["replay_estimate"] = {
+                "mode": re_info.get("mode"),
+                "bounce_frame": re_info.get("bounce_frame"),
+                "estimated_count": len(re_info.get("estimated", [])),
+                "reason": re_info.get("reason", ""),
+            }
         if "inference" in info:
             result["inference"] = info["inference"]
         if "lbw" in data:
@@ -127,8 +135,11 @@ def assess(video, directory, args):
             if "curves_3d" in estimate:
                 result.update(incoming_count=estimate["incoming_count"],
                               outgoing_count=estimate["outgoing_count"])
-                if not args.check:
-                    result["estimated_3d"] = str(directory / f"{stem}_estimated_3d.mp4")
+                est_video = directory / f"{stem}_estimated_3d.mp4"
+                if not args.check and est_video.is_file():
+                    result["estimated_3d"] = str(est_video)
+                elif info.get("estimated_3d_skipped"):
+                    result["estimated_3d_skipped"] = info["estimated_3d_skipped"]
     except InferenceError as exc:
         result.update(reason=str(exc), zoom="UNAVAILABLE")
         return result
@@ -267,6 +278,9 @@ def main(argv=None):
             print("Approximate zoom timing. Contact is unconfirmed.")
         if "overlay" in result:
             print(f"Overlay {result['overlay']}")
+        if "replay_estimate" in result:
+            re_info = result["replay_estimate"]
+            print(f"Replay 2D {re_info['mode']} | {re_info['estimated_count']} estimated frame(s)")
         for key in ("reason","advice","zoom_reason"):
             if key in result:
                 print(result[key])

@@ -167,14 +167,39 @@ def render_review(frames, fps, cal, report, result, path, fit=None, estimate=Fal
         if not tracked:
             caption = "Gold  unverified candidates" if overlay else "No ball candidates detected"
         trajectory = report.get("trajectory_2d")
+        replay_est = report.get("replay_estimate") or {}
+        replay_added = replay_est.get("estimated") or []
+        has_replay_path = False
         if trajectory:
-            tracked = {p["frame"]: p for p in trajectory["points"]}
+            tracked = {int(p["frame"]): p for p in trajectory["points"]}
             title = "2D TRAJECTORY   /   " + {
                 "rebound": "POSSIBLE BOUNCE",
                 "incoming": "INCOMING ONLY",
                 "insufficient": "INSUFFICIENT EVIDENCE",
             }[trajectory["status"]]
             caption = "Teal  fitted path     Gold  interpolated     White  possible bounce"
+            if replay_added:
+                for p in replay_added:
+                    f_idx = int(p["frame"])
+                    if f_idx not in tracked:
+                        tracked[f_idx] = dict(frame=f_idx, u=float(p["u"]), v=float(p["v"]), interpolated=True)
+                        has_replay_path = True
+                if has_replay_path:
+                    tracked = dict(sorted(tracked.items()))
+                    caption = "Teal  fitted path     Gold  estimated / interpolated     White  possible bounce"
+        elif visual and replay_added:
+            tracked = {int(p["frame"]): dict(p, interpolated=False) for p in visual["points"]}
+            for p in replay_added:
+                f_idx = int(p["frame"])
+                if f_idx not in tracked:
+                    tracked[f_idx] = dict(frame=f_idx, u=float(p["u"]), v=float(p["v"]), interpolated=True)
+                    has_replay_path = True
+            if has_replay_path:
+                tracked = dict(sorted(tracked.items()))
+                title = "2D REPLAY   /   " + replay_est.get("mode", "estimate").replace("_", " ").upper()
+                caption = "Teal  visual track     Gold  dashed estimate     White  possible bounce"
+        overlay_turn = trajectory["bounce_frame"] if trajectory else (
+            replay_est.get("bounce_frame") if has_replay_path else visual.get("bounce_frame"))
     with tempfile.TemporaryDirectory(dir=path.parent) as folder:
         tmp = Path(folder)/"review.mp4"
         command = [get_ffmpeg_exe(), "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgr24",
@@ -186,8 +211,8 @@ def render_review(frames, fps, cal, report, result, path, fit=None, estimate=Fal
                 image = cv2.resize(frames[i], (W,H), interpolation=cv2.INTER_AREA)
                 row = rows.get(i)
                 if overlay is not None:
-                    if trajectory:
-                        draw_trajectory(image, i, tracked, scale, trajectory["bounce_frame"])
+                    if trajectory or has_replay_path:
+                        draw_trajectory(image, i, tracked, scale, overlay_turn)
                     else:
                         draw_overlay(image, i, tracked, overlay, scale)
                         turn = visual.get("bounce_frame")
@@ -212,8 +237,9 @@ def render_review(frames, fps, cal, report, result, path, fit=None, estimate=Fal
                 label(canvas,caption,(16,H+76),canvas_w-32,WHITE,.58)
                 detail = f"Frame {i}   /   {fps:.2f} fps source"
                 if overlay is not None:
-                    if trajectory:
-                        detail += "   /   Image space only   /   No verdict"
+                    if trajectory or has_replay_path:
+                        mode_tag = f"   /   {replay_est['mode']}" if has_replay_path and replay_est.get("mode") else ""
+                        detail += f"{mode_tag}   /   Image space only   /   No verdict"
                     elif visual:
                         detail += f"   /   {visual['incoming']} incoming   /   {visual['outgoing']} rebound   /   No verdict"
                     else:

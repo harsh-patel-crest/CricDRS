@@ -54,26 +54,56 @@ def orbit(target, yaw, radius, height, focal, center):
     return Camera(eye, np.array([right, np.cross(forward, right), forward]), focal, center)
 
 
-def view_at(sec, real, length, width, height, bounce_distance):
+MAX_ESTIMATED_BOUNCE_MARGIN_M = 2.5
+
+
+def estimated_bounce_margin_too_high(estimate):
+    """Return True when single-camera bounce-length uncertainty makes 3D replay misleading."""
+    margin = (estimate.get("bounce_review") or {}).get("margin_xy_m")
+    return bool(margin and len(margin) >= 2 and float(margin[1]) > MAX_ESTIMATED_BOUNCE_MARGIN_M)
+
+
+def side_view_framing(curves, future, length, width, height):
+    """Center the side view on the whole drawn path plus the stumps."""
+    ys = [0.0, float(length)]
+    for arr in (*curves, future):
+        if arr is not None and len(arr):
+            a = np.asarray(arr, dtype=float)
+            ys.extend([float(np.min(a[:, 1])), float(np.max(a[:, 1]))])
+    y_lo = max(-0.5, min(ys))
+    y_hi = max(float(length), max(ys))
+    span = max(4.0, (y_hi - y_lo) + 1.8)
+    scale = width / 720
+    side_focal = 870 * scale
+    radius = max(7.7, span / (0.86 * width / side_focal))
+    return np.array([0., 0.5 * (y_lo + y_hi), .35]), radius
+
+
+def view_at(sec, real, length, width, height, bounce_distance, side_target=None, side_radius=None):
     # The initial view is calibrated. Orbit around the striker's wicket,
     # backing off first so the full pitch fits before turning side-on.
     if sec <= 5.05 or sec >= 12.15:
         return real
-    target = np.array([0., length, .28])
+    stumps_target = np.array([0., length, .28])
+    if side_target is None:
+        side_target = stumps_target
+    if side_radius is None:
+        side_radius = max(7.7, 1.76 * bounce_distance)
     center = np.array([width * .5, height * .505])
     scale = width / 720
     if sec <= 7.1:
-        high = orbit(target, 0, length + 20., 5.6, 3050 * scale, center)
+        high = orbit(stumps_target, 0, length + 20., 5.6, 3050 * scale, center)
         return real.blend(high, ease(sec, 5.05, 6.1))
     a = ease(sec, 7.1, 8.75)
     b = ease(sec, 9.32, 10.97)
     through = a - b
-    center += [width * .24 * through, height * .025 * through]
+    target = stumps_target * (1 - through) + side_target * through
+    center += [0., height * .025 * through]
     # Pull back during the turn. The oblique view can span more pixels
     # than either endpoint, particularly for a long post-bounce flight.
-    turn_buffer = .75 * bounce_distance * 4 * a * (1 - a)
-    return orbit(target, np.pi * (.54 * a + .46 * b),
-                 (length + 20.) * (1 - a) + max(7.7, 1.76*bounce_distance) * through + 4.5 * b + turn_buffer,
+    turn_buffer = .55 * bounce_distance * 4 * a * (1 - a)
+    return orbit(target, np.pi * (.50 * a + .50 * b),
+                 (length + 20.) * (1 - a) + side_radius * through + 4.5 * b + turn_buffer,
                  5.6 * (1 - a) + 1.18 * through + 2.2 * b,
                  scale * (3050 - 2180 * through - 1875 * b), center)
 
@@ -252,6 +282,23 @@ def make_notice(width, review, drs):
     return data[:,:,2::-1].astype(np.float32), data[:,:,3:].astype(np.float32)/255
 
 
+def make_gap_label(width, gap_m):
+    del gap_m  # Avoid displaying an exact meter gap from unverified monocular depth.
+    text = "Track ended — depth uncertain"
+    font = label_font(round(width * .038), True)
+    bbox = font.getbbox(text)
+    w = (bbox[2] - bbox[0]) // 2 + round(width * .04)
+    h = round(width * .046)
+    im = Image.new("RGBA", (2 * w, 2 * h))
+    draw = ImageDraw.Draw(im)
+    draw.rounded_rectangle((0, 0, 2 * w - 1, 2 * h - 1), radius=round(width * .014),
+                           fill=(11, 19, 30, 224), outline=(255, 214, 114, 210),
+                           width=max(2, round(width * .004)))
+    draw.text((w, h), text, font=font, anchor="mm", fill=(255, 232, 175))
+    data = np.asarray(im.resize((w, h), Image.Resampling.LANCZOS))
+    return data[:, :, 2::-1].astype(np.float32), data[:, :, 3:].astype(np.float32) / 255
+
+
 class PortraitReplay:
     def __init__(self, frames, cal, timing, drs, width=1080):
         if width < 180 or width % 18:
@@ -260,8 +307,8 @@ class PortraitReplay:
         self.frames = frames
         self.drs = drs
         self.length = float(cal.get("pitch_length_m", DEFAULT_PITCH_LENGTH))
-        self.review = replay_review(drs, cal)
-        self.impact = int(self.review.frame)
+        self.review = replay_review(drs, cal, timing)
+        self.impact = int(self.review.video_frame if self.review.video_frame is not None else self.review.frame)
         if not 0 <= self.impact < len(frames):
             raise ValueError("Impact frame is outside the input video")
         self.fps = float(timing["nominal_fps"])
@@ -271,6 +318,15 @@ class PortraitReplay:
             self.curves.append(self.review.post)
         if not 0 < drs["r_bounce"][1] < self.length:
             raise ValueError("Bounce outside the pitch. Review tracking before rendering.")
+        self.side_target, self.side_radius = side_view_framing(
+            self.curves, self.review.future, self.length, self.w, self.h
+        )
+        self.gap_label = None
+        if (self.review.basis == "estimated" and not len(self.review.future)
+                and len(self.review.post)):
+            gap_m = self.length - float(self.review.post[-1, 1])
+            if gap_m > 0.5:
+                self.gap_label = make_gap_label(width, gap_m)
         self.sprites = [make_card(k, self.review.display_cards[k].upper(), width)
                         for k in ("pitching","impact","wickets","decision")]
 
@@ -303,7 +359,8 @@ class PortraitReplay:
         if sec < self.live_end:
             idx = round(self.impact - (self.live_end-sec)*self.fps)
             return self.crop(max(0,idx))
-        cam = view_at(sec, self.camera, self.length, self.w, self.h, self.length-self.drs["r_bounce"][1])
+        cam = view_at(sec, self.camera, self.length, self.w, self.h,
+                      self.length-self.drs["r_bounce"][1], self.side_target, self.side_radius)
         fade = ease(sec, 5.05, 6.10) * (1 - ease(sec, 12.02, 12.29))
         img = cv2.addWeighted(self.freeze, 1-fade, self.dim, fade, 0)
         scale = self.w/720
@@ -329,6 +386,14 @@ class PortraitReplay:
         else:
             wicket(img,cam,self.length,scale)
         ball(img,tip,np.clip(cam.f*BALL_RADIUS_M/depth,3.45*scale,12*scale))
+        if self.gap_label is not None and sec >= a + .66:
+            grgb, gmask = self.gap_label
+            gh, gw = grgb.shape[:2]
+            gx = int(np.clip(round(float(tip[0]) + 14 * scale), round(16 * scale), self.w - gw - round(16 * scale)))
+            gy = int(np.clip(round(float(tip[1]) - gh - 12 * scale), round(self.h * .42), round(self.h * .89) - gh))
+            greg = img[gy:gy + gh, gx:gx + gw]
+            galpha = gmask * ease(sec, a + .66, a + .82)
+            greg[:] = grgb * galpha + greg * (1 - galpha)
         opacity = ease(sec,a,a+.15)
         if 12.02 < sec < 12.29:
             opacity *= min(1.,abs(sec-12.15)/.13)

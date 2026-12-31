@@ -41,7 +41,7 @@ def _approach(points, hit, bounce, cal, timing, solver):
     rms = float(np.sqrt(np.mean(error**2)))
     x, y, z = curve[0]
     if (not fit.success or not np.isfinite(curve).all() or not .2 <= y <= 8.5
-            or not 1.05 <= z <= 2.65 or abs(x) > 1.9 or not 40 <= np.linalg.norm(speed[0])*3.6 <= 170
+            or not 1.05 <= z <= 2.85 or abs(x) > 1.9 or not 40 <= np.linalg.norm(speed[0])*3.6 <= 170
             or rms > 8. or error.max() > 16. or np.min(curve[:, 2]) < BALL_RADIUS_M-.001):
         return None
     return curve, fit.x[:3], rms, float(fit.x[4]), float(fit.x[3])
