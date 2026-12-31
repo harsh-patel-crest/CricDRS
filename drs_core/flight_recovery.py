@@ -5,6 +5,7 @@ import numpy as np
 from .ball_recovery import detector_hits, merge_hits, motion_blobs, temporal_difference
 from .elevated import anchored_fit, plane_map, stabilize, turns
 from .metrology import BALL_RADIUS_M, TrackingUnavailable
+from .observed_velocity import retry_visual_fit
 from .physics_drs import DETECTOR_SOURCES, MAX_OBSERVATION_GAP
 
 
@@ -117,7 +118,7 @@ def _search(frames, cal, timing, perc, index, center, diameter, report, refine=F
         for scale in ([magnification] if refine else [1, magnification]):
             if scale*max(patch.shape[:2]) <= 1024:
                 args = (perc, patch, rect, scale, diameter, index, diff)
-                hits.extend(detector_hits(*args, frames=frames)
+                hits.extend(detector_hits(*args, frames=frames, cal=cal, timing=timing)
                             if getattr(perc, "ball_input", "rgb") == "3frame"
                             else detector_hits(*args))
                 scales.append(scale)
@@ -294,6 +295,7 @@ def recover_flight(frames, cal, timing, first, perc, solver, report, allow_estim
             # or just after the actual bounce.
             candidates = [item for item in turns(chain, cal, timing, length)
                           if abs(item[0]-len(lead)) <= 1]
+            visual_retries = 0
             for split, hit, bounce, error in sorted(candidates, key=lambda item: item[3]):
                 post = [p for p in run if timing["t_true"][p["frame"]] > hit+.005]
                 if sum(p["source"] in DETECTOR_SOURCES for p in post) >= 3:
@@ -307,6 +309,18 @@ def recover_flight(frames, cal, timing, first, perc, solver, report, allow_estim
                         else:
                             if run is reverse:
                                 report["visual_joint_recovery"] = True
+                            report["independent_turn"] = int(lead[-1]["frame"])
+                            return fit, None
+                if run is reverse and visual_retries < 3:
+                    chain_post = [p for p in chain[split:]
+                                  if timing["t_true"][p["frame"]] > hit + .005]
+                    if sum(p["source"] in DETECTOR_SOURCES for p in chain_post) >= 3:
+                        visual_retries += 1
+                        fit = retry_visual_fit(chain, split, hit, bounce, cal, timing, solver)
+                        if fit is not None:
+                            report.pop("turn_fit_failure", None)
+                            report["visual_joint_recovery"] = True
+                            report["observed_velocity_recovery"] = True
                             report["independent_turn"] = int(lead[-1]["frame"])
                             return fit, None
                 if allow_estimated and post and (review is None or score+len(post) > review[0]):

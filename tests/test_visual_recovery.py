@@ -3,7 +3,8 @@ from unittest import TestCase
 from unittest.mock import patch
 import numpy as np
 
-from drs_core.visual_recovery import record_visual, zoom_turn
+from drs_core.visual_recovery import needs_zoom, record_visual, zoom_turn
+from drs_core.ball_input import ball_crop
 from drs_core.flight_recovery import recover_flight
 from drs_core.physics_drs import RK4DragPhysicsDRS
 from test_elevated import generated_delivery
@@ -48,4 +49,50 @@ class VisualRecoveryTests(TestCase):
         self.assertTrue(search.called)
         self.assertTrue(all(k+2 <= call.args[4] <= k+5 for call in search.call_args_list))
         self.assertEqual(report["visual_zoom_frames"],4)
+
+    def test_needs_zoom_triggers_on_early_post_bounce_dropoff(self):
+        cal, timing, first, bounce, _ = generated_delivery(30)
+        k = int(bounce * 30)
+        # 3 consecutive outgoing points span only ~0.10s while camera poses continue.
+        track = dict(
+            incoming=[first[i][0] for i in range(k + 1)],
+            outgoing=[first[i][0] for i in range(k + 1, k + 4)],
+            bounce_frame=k,
+        )
+        self.assertFalse(needs_zoom(track, timing))
+        self.assertTrue(needs_zoom(track, timing, cal=cal, window=(0, k + 12)))
+
+    def test_zoom_prioritizes_missing_gap_over_existing_outgoing(self):
+        cal, timing, first, bounce, _ = generated_delivery(30)
+        k = int(bounce * 30)
+        # Existing outgoing hits at k+1 and k+4 -> k+2, k+3 are the missing gap.
+        out = [first[k + 1][0], first[k + 4][0]]
+        track = dict(incoming=[first[i][0] for i in range(k + 1)], outgoing=out, bounce_frame=k)
+        report = {}
+        candidates = {i: first[i] for i in range(k + 1)}
+        candidates[k + 1] = first[k + 1]
+        candidates[k + 4] = first[k + 4]
+        with patch("drs_core.visual_recovery._search", return_value=[]) as search, \
+             patch("drs_core.visual_recovery.visual_flight", return_value=track):
+            zoom_turn([None] * 30, cal, timing, candidates, object(), track, report, (0, k + 8))
+        searched_frames = [call.args[4] for call in search.call_args_list]
+        self.assertEqual(searched_frames[:2], [k + 2, k + 3])
+        self.assertNotIn(k + 1, searched_frames)
+        self.assertNotIn(k + 4, searched_frames)
+        self.assertTrue(all(call.kwargs.get("refine") is False for call in search.call_args_list))
+
+    def test_ball_crop_3frame_skips_duplicate_and_warps_motion(self):
+        frames = [np.zeros((64, 64, 3), np.uint8) for _ in range(5)]
+        # Distinct intensities on real exposures 0, 2, 4; frames 1 and 3 are duplicates of 2.
+        frames[0][:] = 40
+        frames[1][:] = 120
+        frames[2][:] = 120
+        frames[3][:] = 120
+        frames[4][:] = 210
+        timing = dict(t_true=np.array([0.0, 1.0, 1.0, 1.0, 2.0]), is_dup=np.array([False, True, False, True, False]))
+        cal = dict(frame_motion=[None, np.array([[1, 0, 0], [0, 1, 0]], np.float32)] * 5)
+        crop = ball_crop(frames, 2, (16, 16, 48, 48), mode="3frame", cal=cal, timing=timing)
+        self.assertEqual(int(crop[0, 0, 0]), 40)
+        self.assertEqual(int(crop[0, 0, 1]), 120)
+        self.assertEqual(int(crop[0, 0, 2]), 210)
 

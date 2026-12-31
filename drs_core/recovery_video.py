@@ -99,6 +99,30 @@ def draw_overlay(image, i, points, candidates, scale):
             cv2.circle(image, pixel(p, scale), 9, GOLD, 2, cv2.LINE_AA)
 
 
+def draw_trajectory(image, i, points, scale, turn):
+    """Draw the display fit progressively. Leave unsupported intervals blank."""
+    previous = None
+    for frame, p in points.items():
+        if frame > i:
+            break
+        xy = pixel(p, scale)
+        if previous and previous[0] + 1 == frame:
+            _, start, inferred = previous
+            if inferred or p["interpolated"]:
+                end = tuple(round((a+b)/2) for a,b in zip(start, xy))
+                color = GOLD
+            else:
+                end, color = xy, TEAL
+            cv2.line(image, start, end, INK, 7, cv2.LINE_AA)
+            cv2.line(image, start, end, color, 4, cv2.LINE_AA)
+        if frame == turn:
+            cv2.circle(image, xy, 8, WHITE, 2, cv2.LINE_AA)
+        if frame == i:
+            color = GOLD if p["interpolated"] else TEAL
+            cv2.circle(image, xy, 12, color, 2, cv2.LINE_AA)
+        previous = frame, xy, p["interpolated"]
+
+
 def render_review(frames, fps, cal, report, result, path, fit=None, estimate=False, calibration=False,
                   overlay=None):
     """Show measured pixels and search areas. Never feed this video back to tracking."""
@@ -142,6 +166,15 @@ def render_review(frames, fps, cal, report, result, path, fit=None, estimate=Fal
             caption = "Teal  visual track     Gold  candidates     White  possible bounce"
         if not tracked:
             caption = "Gold  unverified candidates" if overlay else "No ball candidates detected"
+        trajectory = report.get("trajectory_2d")
+        if trajectory:
+            tracked = {p["frame"]: p for p in trajectory["points"]}
+            title = "2D TRAJECTORY   /   " + {
+                "rebound": "POSSIBLE BOUNCE",
+                "incoming": "INCOMING ONLY",
+                "insufficient": "INSUFFICIENT EVIDENCE",
+            }[trajectory["status"]]
+            caption = "Teal  fitted path     Gold  interpolated     White  possible bounce"
     with tempfile.TemporaryDirectory(dir=path.parent) as folder:
         tmp = Path(folder)/"review.mp4"
         command = [get_ffmpeg_exe(), "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgr24",
@@ -153,10 +186,13 @@ def render_review(frames, fps, cal, report, result, path, fit=None, estimate=Fal
                 image = cv2.resize(frames[i], (W,H), interpolation=cv2.INTER_AREA)
                 row = rows.get(i)
                 if overlay is not None:
-                    draw_overlay(image, i, tracked, overlay, scale)
-                    turn = visual.get("bounce_frame")
-                    if turn in tracked and i >= turn:
-                        cv2.circle(image, pixel(tracked[turn], scale), 8, WHITE, 2, cv2.LINE_AA)
+                    if trajectory:
+                        draw_trajectory(image, i, tracked, scale, trajectory["bounce_frame"])
+                    else:
+                        draw_overlay(image, i, tracked, overlay, scale)
+                        turn = visual.get("bounce_frame")
+                        if turn in tracked and i >= turn:
+                            cv2.circle(image, pixel(tracked[turn], scale), 8, WHITE, 2, cv2.LINE_AA)
                 elif calibration:
                     source = draw_calibration(image,cal,i,scale)
                 elif estimate:
@@ -176,7 +212,9 @@ def render_review(frames, fps, cal, report, result, path, fit=None, estimate=Fal
                 label(canvas,caption,(16,H+76),canvas_w-32,WHITE,.58)
                 detail = f"Frame {i}   /   {fps:.2f} fps source"
                 if overlay is not None:
-                    if visual:
+                    if trajectory:
+                        detail += "   /   Image space only   /   No verdict"
+                    elif visual:
                         detail += f"   /   {visual['incoming']} incoming   /   {visual['outgoing']} rebound   /   No verdict"
                     else:
                         detail += f"   /   {len(tracked)} fitted frames   /   {len(overlay)} candidate frames"

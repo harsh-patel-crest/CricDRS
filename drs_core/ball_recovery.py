@@ -106,14 +106,14 @@ def motion_blobs(patch, diff, rect, diameter, frame):
     return results
 
 
-def detector_hits(perc, patch, rect, scale, diameter, frame, diff, frames=None):
+def detector_hits(perc, patch, rect, scale, diameter, frame, diff, frames=None, cal=None, timing=None):
     # Pad to whole network strides. Sending every resize back to a common
     # imgsz would effectively cancel the requested magnification.
     source = patch
     if getattr(perc, "ball_input", "rgb") == "3frame":
         if frames is None:
             raise ValueError("Three-frame ball input needs the source frames")
-        source = ball_crop(frames, frame, rect, "3frame")
+        source = ball_crop(frames, frame, rect, "3frame", cal=cal, timing=timing)
     image = cv2.resize(source,None,fx=scale,fy=scale,interpolation=cv2.INTER_CUBIC) if scale != 1 else source
     h,w = image.shape[:2]
     if max(h,w) > 1024:

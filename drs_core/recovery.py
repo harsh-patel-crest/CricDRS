@@ -91,10 +91,10 @@ def retry_joint(frames, cal, timing, pre, candidates, perc, solver, pad, mode, r
 
 def analyze(args, met, frames, cal, fps, timing, perc, solver, first, window, report):
     from .flight_recovery import recover_flight
-    from .visual_recovery import record_visual, visual_flight, zoom_turn
+    from .visual_recovery import needs_zoom, record_visual, visual_flight, zoom_turn
 
     visual = visual_flight(first, timing)
-    record_visual(visual, report)
+    record_visual(visual, report, timing, cal)
     try:
         fit, pad = _standard_analysis(args, met, frames, cal, fps, timing, perc, solver,
                                       first, window, report)
@@ -106,7 +106,7 @@ def analyze(args, met, frames, cal, fps, timing, perc, solver, first, window, re
         report["failure"] = str(exc)
 
     report.setdefault("initial_failure", report["failure"])
-    if len(visual["outgoing"]) < 3:
+    if needs_zoom(visual, timing, cal=cal, window=window):
         visual = zoom_turn(frames, cal, timing, first, perc, visual, report, window)
     fit, review = recover_flight(frames, cal, timing, first, perc, solver, report,
                                  args.allow_estimated, visual=visual)
@@ -114,6 +114,8 @@ def analyze(args, met, frames, cal, fps, timing, perc, solver, first, window, re
         report.pop("failure", None)
         report.pop("estimate", None)
         return fit, None
+    if report.get("turn_fit_failure"):
+        report["failure"] = report["turn_fit_failure"]
     if review is not None:
         report["estimate"] = review
         report["image_turn_frame"] = review["image_turn_frame"]
