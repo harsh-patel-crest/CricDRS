@@ -17,6 +17,7 @@ class ReplayReview:
     future: np.ndarray
     cards: dict
     basis: str
+    video_frame: int | None = None
 
     @property
     def display_cards(self):
@@ -129,12 +130,47 @@ def _automatic_call(drs, cal, cards, frame, point):
     return UMPIRE
 
 
-def replay_review(drs, cal):
+def _estimate_crease_frame(drs, cal, timing, last_obs, post):
+    """Estimate when an untracked ball reaches the batting crease (video timing only)."""
+    if timing is None or len(post) < 2:
+        return last_obs
+    times = timing.get("t_true")
+    valid = cal.get("valid_pose")
+    if times is None or valid is None or last_obs >= len(times) or last_obs >= len(valid):
+        return last_obs
+    length = float(cal.get("pitch_length_m", DEFAULT_PITCH_LENGTH))
+    gap = length - float(post[-1, 1])
+    if gap <= 0.0:
+        return last_obs
+    v1 = drs.get("v1")
+    if v1 is not None and len(v1) >= 2 and np.isfinite(v1[1]) and float(v1[1]) > 5.0:
+        vy_est = max(5.0, float(v1[1]) * 0.92)
+    else:
+        t_bounce = drs.get("t_bounce_abs")
+        dt_obs = float(times[last_obs]) - float(t_bounce) if t_bounce is not None else 0.0
+        dy_obs = float(post[-1, 1]) - float(post[0, 1])
+        if dt_obs <= 0.0 or dy_obs <= 0.0:
+            return last_obs
+        vy_est = max(5.0, (dy_obs / dt_obs) * 0.92)
+    dt_rem = min(0.65, gap / vy_est)
+    t_target = float(times[last_obs]) + dt_rem
+    t_bounce = drs.get("t_bounce_abs")
+    if t_bounce is not None and np.isfinite(t_bounce):
+        t_target = min(t_target, float(t_bounce) + 0.85)
+    upper = min(len(times), len(valid)) - 1
+    idx = int(np.clip(np.searchsorted(times, t_target), last_obs, upper))
+    while idx > last_obs and not valid[idx]:
+        idx -= 1
+    return idx
+
+
+def replay_review(drs, cal, timing=None):
     """The on-screen fallback is not a verified OUT or NOT OUT."""
     estimated = drs.get("decision_basis") == "estimated_only"
     curves = drs["curves_3d"]
     projection = drs.get("projection_review") or {}
     contact = _deflection(drs,cal)
+    video_frame = None
     if estimated:
         frame = drs["last_observation_frame"]
         post = curves["post_bounce"]
@@ -153,6 +189,8 @@ def replay_review(drs, cal):
         cards = dict(pitching=pitching,impact="UNKNOWN",wickets=wickets,decision=UMPIRE)
         marker = None
         basis = "estimated"
+        if contact is None and len(post) >= 2:
+            video_frame = _estimate_crease_frame(drs, cal, timing, int(frame), np.asarray(post, float))
     else:
         frame = drs["impact_frame"]
         post, future = curves["post_to_impact"], curves["projected_to_stumps"]
@@ -191,4 +229,4 @@ def replay_review(drs, cal):
             cards["decision"] = _automatic_call(drs,cal,cards,frame,marker)
             if cards["decision"] != UMPIRE:
                 basis = "conditional"
-    return ReplayReview(frame,marker,np.asarray(post,float),np.asarray(future,float),cards,basis)
+    return ReplayReview(frame,marker,np.asarray(post,float),np.asarray(future,float),cards,basis,video_frame)

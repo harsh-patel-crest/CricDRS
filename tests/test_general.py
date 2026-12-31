@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -140,3 +141,31 @@ class AutoTests(TestCase):
             self.assertEqual(result["zoom"],"APPROXIMATE")
             self.assertEqual(result["reason"],"No bounce")
 
+    def test_custom_model_files_limit_and_output_folder(self):
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            clips = folder/"clips"; clips.mkdir()
+            for name in ("c.mp4","a.mp4","b.mp4"):
+                (clips/name).touch()
+            models = folder/"models"; models.mkdir()
+            ball, cal = models/"custom-ball.pt", models/"custom-cal.tflite"
+            ball.touch(); cal.touch()
+            out = folder/"reviews"
+            def unavailable(cmd):
+                self.assertEqual(Path(cmd[cmd.index("--ball-model")+1]), ball)
+                self.assertEqual(Path(cmd[cmd.index("--cal-model")+1]), cal)
+                directory = Path(cmd[cmd.index("--out-dir")+1])
+                stem = Path(cmd[cmd.index("--video")+1]).stem
+                data = dict(tracking_result="UNAVAILABLE", drs=None,
+                            recovery=dict(stage="incoming flight", failure="No bounce"))
+                (directory/f"{stem}_bundle.json").write_text(json.dumps(data))
+            with patch("run_drs_poc.main", side_effect=unavailable), patch("run_zoom.run") as zoom:
+                zoom.return_value = SimpleNamespace(method="swing", frame=1, partial_approach=False)
+                rc = run_auto.main([str(clips), "--ball-model", str(ball), "--cal-model", str(cal),
+                                    "--limit", "2", "--out-dir", str(out), "--check"])
+                self.assertEqual(rc, 2)
+                self.assertEqual(zoom.call_args.args[0].ball_model, ball)
+                self.assertEqual(zoom.call_args.args[0].cal_model, cal)
+            report = next(out.glob("review-*/results.json"))
+            rows = json.loads(report.read_text())["clips"]
+            self.assertEqual([Path(r["video"]).name for r in rows], ["a.mp4","b.mp4"])

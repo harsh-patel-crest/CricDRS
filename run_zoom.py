@@ -36,6 +36,8 @@ def parser():
     ap.add_argument("--cal-model", type=Path)
     ap.add_argument("--ball-model", type=Path)
     ap.add_argument("--pose-model", type=Path)
+    ap.add_argument("--ball-input", choices=["rgb", "3frame"], default="rgb",
+                    help="Ball detector input mode")
     add_device_argument(ap)
     return ap
 
@@ -76,6 +78,8 @@ def run(args, check=False):
     if manual is not None and not 0 <= manual < n:
         raise ValueError(f"Impact frame must be between 0 and {n-1}.")
     print(f"{video.name} | {w} x {h}, {n} frames at {fps:g} fps", flush=True)
+    ball_input = getattr(args, "ball_input", "rgb")
+    print(f"[Zoom] Ball input mode: {ball_input}", flush=True)
     if args.bundle:
         target = from_bundle(args.bundle, video, w, h, fps, n)
         if args.center:
@@ -87,7 +91,9 @@ def run(args, check=False):
                         model(args.cal_model, "calibration.tflite"), model(args.ball_model, "best.pt"),
                         model(args.pose_model, "yolov8n-pose.pt"), args.force_zoom, manual, args.center,
                         args.landmarks, args.pitch_length, getattr(args, "device", "auto"),
-                        getattr(args, "delivery_window", None), getattr(args, "batter_region", None))
+                        ball_input=ball_input,
+                        delivery_window=getattr(args, "delivery_window", None),
+                        batter_region=getattr(args, "batter_region", None))
     if not np.isfinite(target.centers).all():
         raise ValueError("Non-finite zoom coordinates.")
     i = target.frame

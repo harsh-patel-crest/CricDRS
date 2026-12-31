@@ -44,12 +44,14 @@ def stabilize(chain, cal):
     return np.array(xy),ref
 
 
-def turns(chain,cal,timing,length, *, bracket=None, outgoing=2):
+def turns(chain,cal,timing,length, *, bracket=None, outgoing=2, rejections=None):
     """Locate a sub-frame change in velocity with a shared position at the join."""
     if outgoing not in (2, 4):
         raise ValueError("Expected two or four outgoing observations")
     xy,ref = stabilize(chain,cal)
     if xy is None:
+        if rejections is not None:
+            rejections.append(dict(stage="turns", split=None, reason="stabilize_failed"))
         return
     times = timing["t_true"][[p["frame"] for p in chain]]
     for split in range(5,len(chain)-outgoing+1):
@@ -63,10 +65,24 @@ def turns(chain,cal,timing,length, *, bracket=None, outgoing=2):
         if bracket is not None:
             # Only the interval straddling a hidden bounce may be longer.
             # Require a continuous three-detection departure in the caller.
-            if gaps[edge-1] > min(.14, 3.1/timing["effective_fps"])+1e-6:
+            limit = min(.14, 3.1/timing["effective_fps"])
+            if gaps[edge-1] > limit+1e-6:
+                if rejections is not None:
+                    rejections.append(dict(stage="turns", split=int(split), reason="bracket_gap",
+                                           gap_s=round(float(gaps[edge-1]), 4), limit_s=round(float(limit), 4)))
                 continue
             gaps = np.delete(gaps,edge-1)
-        if np.max(gaps) > MAX_OBSERVATION_GAP+1e-6 or ts[edge-1]-ts[0] < .09:
+        max_gap = float(np.max(gaps))
+        pre_span = float(ts[edge-1]-ts[0])
+        if max_gap > MAX_OBSERVATION_GAP+1e-6 or pre_span < .09:
+            if rejections is not None:
+                reasons = []
+                if max_gap > MAX_OBSERVATION_GAP+1e-6:
+                    reasons.append("max_gap")
+                if pre_span < .09:
+                    reasons.append("short_pre_window")
+                rejections.append(dict(stage="turns", split=int(split), reason=",".join(reasons),
+                                       max_gap_s=round(max_gap, 4), pre_span_s=round(pre_span, 4)))
             continue
         pos = xy[lo:hi]
         # Fit the last part of the incoming arc and the first outgoing
@@ -83,19 +99,40 @@ def turns(chain,cal,timing,length, *, bracket=None, outgoing=2):
                 best = rms,hit,beta
         error,hit,coeff = best
         if bracket is not None and max(hit-ts[edge-1],ts[edge]-hit) > MAX_OBSERVATION_GAP+1e-6:
+            if rejections is not None:
+                rejections.append(dict(stage="turns", split=int(split), reason="bracket_hit_gap",
+                                       pre_hit_gap_s=round(float(hit-ts[edge-1]), 4),
+                                       post_hit_gap_s=round(float(ts[edge]-hit), 4)))
             continue
         pixel,velocity,_,change = coeff[:4]
         q = np.linalg.solve(ref,np.r_[pixel,1.])
         if q[2] <= 0:
+            if rejections is not None:
+                rejections.append(dict(stage="turns", split=int(split), reason="behind_camera"))
             continue
         rb = np.r_[q[:2]/q[2],BALL_RADIUS_M]
         if abs(rb[0]) > 2 or not 3 <= rb[1] < length-.3:
+            if rejections is not None:
+                rejections.append(dict(stage="turns", split=int(split), reason="bounce_out_of_bounds",
+                                       rb=[round(float(rb[0]), 3), round(float(rb[1]), 3)]))
             continue
         diameter = 2*BALL_RADIUS_M*cal["K"][0,0]*q[2]
         # Reject a lateral deflection, a smooth apex, or an isolated jump.
-        if (error > min(5.,max(2.,.35*diameter)) or change[1] > -50*diameter
-                or abs(change[0]) > .48*abs(change[1])
-                or velocity[1]+change[1] > -20*diameter):
+        reasons = []
+        if error > min(5.,max(2.,.35*diameter)):
+            reasons.append("rms_error")
+        if change[1] > -50*diameter:
+            reasons.append("dv_change")
+        if abs(change[0]) > .48*abs(change[1]):
+            reasons.append("lateral_ratio")
+        if velocity[1]+change[1] > -20*diameter:
+            reasons.append("outgoing_vy")
+        if reasons:
+            if rejections is not None:
+                rejections.append(dict(stage="turns", split=int(split), reason=",".join(reasons),
+                                       error=round(float(error), 3), diameter=round(float(diameter), 2),
+                                       change_u=round(float(change[0]), 1), change_v=round(float(change[1]), 1),
+                                       out_vy=round(float(velocity[1]+change[1]), 1)))
             continue
         yield split,float(hit),rb,error
 

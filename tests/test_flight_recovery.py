@@ -139,6 +139,7 @@ class FlightRecoveryTests(TestCase):
                 (folder/name).touch()
             def estimated(cmd):
                 self.assertIn("--allow-estimated", cmd)
+                (folder/"delivery_estimated_3d.mp4").touch()
                 data = dict(tracking_result="ESTIMATED", drs=None,
                             recovery=dict(stage="incoming flight", failure="Short track",
                                           estimate=dict(curves_3d={}, incoming_count=12, outgoing_count=2)))

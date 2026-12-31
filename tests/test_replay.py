@@ -1,4 +1,4 @@
-"""Run with python replay/test_replay.py. Uses the two reviewed sample bundles."""
+"""Exercise the reviewed demos when available, otherwise use tracked deliveries."""
 import json
 from pathlib import Path
 import unittest
@@ -12,8 +12,12 @@ from drs_core.portrait import PortraitReplay, view_at, verdict_color, DURATION, 
 class ReplayTests(unittest.TestCase):
     def setUp(self):
         self.shots = []
-        for i in (2,3):
-            filename = Path(__file__).parent / "samples" / f"videoplayback-{i}.json"
+        root = Path(__file__).resolve().parents[1]
+        for i, sample in [(2, "review-k_8brt7p/001-new-v1/new-v1_bundle.json"),
+                          (3, "review-mo7iv6ll/001-v5/v5_bundle.json")]:
+            filename = root / "tests" / "samples" / f"videoplayback-{i}.json"
+            if not filename.exists():
+                filename = root / "output" / sample
             bundle = json.loads(filename.read_text(encoding="utf8"))
             cal = bundle["calibration"]
             image = np.full((cal["H"],cal["W"],3), 127, np.uint8)
@@ -43,7 +47,8 @@ class ReplayTests(unittest.TestCase):
             points = np.vstack([*shot.curves,[0.,0.,0.],[0.,shot.length,0.]])
             for frame in range(FPS*DURATION):
                 t = frame/FPS
-                cam = view_at(t,shot.camera,shot.length,shot.w,shot.h,shot.drs["bounce_dist_from_stumps_m"])
+                cam = view_at(t,shot.camera,shot.length,shot.w,shot.h,
+                              shot.drs["bounce_dist_from_stumps_m"],shot.side_target,shot.side_radius)
                 self.assertTrue((cam.project(points)[1] > 0).all())
                 for key in ["r_bounce","r_impact","r_stumps"]:
                     xy,_ = cam.project(shot.drs[key])

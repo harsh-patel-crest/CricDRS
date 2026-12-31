@@ -5,6 +5,7 @@ import cv2
 import numpy as np
 
 from .metrology import TrackingUnavailable
+from .ball_input import ball_crop
 from .camera_recovery import transport
 from .physics_drs import DETECTOR_SOURCES
 from .temporal_tracking import bracketed, flights, rank_tracks
@@ -105,10 +106,15 @@ def motion_blobs(patch, diff, rect, diameter, frame):
     return results
 
 
-def detector_hits(perc, patch, rect, scale, diameter, frame, diff):
+def detector_hits(perc, patch, rect, scale, diameter, frame, diff, frames=None, cal=None, timing=None):
     # Pad to whole network strides. Sending every resize back to a common
     # imgsz would effectively cancel the requested magnification.
-    image = cv2.resize(patch,None,fx=scale,fy=scale,interpolation=cv2.INTER_CUBIC) if scale != 1 else patch
+    source = patch
+    if getattr(perc, "ball_input", "rgb") == "3frame":
+        if frames is None:
+            raise ValueError("Three-frame ball input needs the source frames")
+        source = ball_crop(frames, frame, rect, "3frame", cal=cal, timing=timing)
+    image = cv2.resize(source,None,fx=scale,fy=scale,interpolation=cv2.INTER_CUBIC) if scale != 1 else source
     h,w = image.shape[:2]
     if max(h,w) > 1024:
         return []
@@ -213,10 +219,16 @@ def collect_recovery(frames, cal, timing, pre, candidates, perc, solver, mode, r
                 big = (l,t,min(l+160,cal["W"]),min(t+160,cal["H"]))
                 context = frames[i][t:big[3],l:big[2]]
                 change = temporal_difference(frames,cal,timing,i,big)
-                hits = detector_hits(perc,context,big,scale,diameter,i,change)
+                args = (perc,context,big,scale,diameter,i,change)
+                hits = (detector_hits(*args,frames=frames)
+                        if getattr(perc, "ball_input", "rgb") == "3frame"
+                        else detector_hits(*args))
                 hits = [p for p in hits if x <= p["u"] < x1 and y <= p["v"] < y1]
             else:
-                hits = detector_hits(perc,patch,rect,scale,diameter,i,diff)
+                args = (perc,patch,rect,scale,diameter,i,diff)
+                hits = (detector_hits(*args,frames=frames)
+                        if getattr(perc, "ball_input", "rgb") == "3frame"
+                        else detector_hits(*args))
             used.append(scale)
             points.extend(hits)
             report["crop_inferences"] += 1

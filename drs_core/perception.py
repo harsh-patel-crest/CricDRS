@@ -11,6 +11,7 @@ from __future__ import annotations
 import numpy as np
 import cv2
 from .inference import InferenceDevice, YoloDetector
+from .ball_input import ball_crop
 from .metrology import BALL_RADIUS_M, DEFAULT_PITCH_LENGTH, STUMP_HEIGHT, project_box_roi
 
 
@@ -39,8 +40,13 @@ class TwoPassBallPerception:
         imgsz_a: int | None = None,
         imgsz_b: int = 640,
         runtime: InferenceDevice | None = None,
+        ball_input: str = "rgb",
         pose_detector=None,
     ):
+        # Before three-frame support, the argument after runtime was the pose detector.
+        if not isinstance(ball_input, str) and pose_detector is None:
+            pose_detector, ball_input = ball_input, "rgb"
+        self.ball_input = ball_input
         if ball_weights is None:
             from huggingface_hub import hf_hub_download
             ball_weights = hf_hub_download("ashishgimekar/cricket-ball-yolo", "best.pt")
@@ -92,12 +98,12 @@ class TwoPassBallPerception:
         stride = max(1, int(frame_stride))
 
         candidates: dict[int, list[dict]] = {}
+        ball_input = getattr(self, "ball_input", "rgb")
         for fidx in range(f_start, f_end + 1, stride):
             if "valid_pose" in cal and not cal["valid_pose"][fidx]:
                 continue
             if (fidx - f_start) % (10 * stride) == 0:
                 print(f"[Pass 1] frame {fidx} of range {f_start}..{f_end}", flush=True)
-            fr = frames[fidx]
             rv, tv = cal["rvecs"][fidx], cal["tvecs"][fidx]
 
             # Window A: Full pitch corridor
@@ -114,7 +120,7 @@ class TwoPassBallPerception:
             raw_dets = []
             # Run Window A
             if (ax1 - ax0) > 60 and (ay1 - ay0) > 60:
-                crop_a = fr[ay0:ay1, ax0:ax1]
+                crop_a = ball_crop(frames, fidx, (ax0, ay0, ax1, ay1), ball_input)
                 res_a = self.ball_model.predict(
                     crop_a, imgsz=self.imgsz_a, conf=conf_thresh,
                     classes=self.classes, verbose=False
@@ -133,7 +139,7 @@ class TwoPassBallPerception:
 
             # Run Window B (zero downscaling for 4-6 px far-end ball)
             if (bx1 - bx0) > 40 and (by1 - by0) > 40:
-                crop_b = fr[by0:by1, bx0:bx1]
+                crop_b = ball_crop(frames, fidx, (bx0, by0, bx1, by1), ball_input)
                 res_b = self.ball_model.predict(
                     crop_b, imgsz=self.imgsz_b, conf=conf_thresh,
                     classes=self.classes, verbose=False
@@ -192,6 +198,7 @@ class TwoPassBallPerception:
         if timing is not None:
             f_end = min(f_end, timing.get("delivery_end", f_end))
         merged_cands = {k: list(v) for k, v in existing_cands.items()}
+        ball_input = getattr(self, "ball_input", "rgb")
 
         ez_vals = [0.35, 0.58, 0.80]
         fric_vals = [0.74, 0.86, 0.96]
@@ -228,7 +235,7 @@ class TwoPassBallPerception:
             if (x1 - x0) < 20 or (y1 - y0) < 20:
                 continue
 
-            crop = frames[fidx][y0:y1, x0:x1]
+            crop = ball_crop(frames, fidx, (x0, y0, x1, y1), ball_input)
             # 1) Super-low-threshold YOLO on tight cone crop
             res = self.ball_model.predict(
                 crop, imgsz=320, conf=0.015, classes=self.classes, verbose=False

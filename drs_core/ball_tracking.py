@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 from imageio_ffmpeg import get_ffmpeg_exe
 
+from .ball_input import stack_ball_frames
 from .inference import InferenceDevice
 from .perception import TwoPassBallPerception
 from .physics_drs import _extract_candidate_chains
@@ -30,6 +31,16 @@ def track(candidates, fps, short_edge, stride=1):
     return []
 
 
+def _frame_windows(cap):
+    """Keep adjacent source frames even when detection uses a stride."""
+    ok, current = cap.read()
+    previous = current
+    while ok:
+        ok, following = cap.read()
+        yield previous, current, following if ok else current
+        previous, current = current, following
+
+
 def scan(video, detector, args):
     start, end = 0, None
     if getattr(args, "frame_range", None):
@@ -44,10 +55,7 @@ def scan(video, detector, args):
         fps = cap.get(cv2.CAP_PROP_FPS)
         if not 0 < fps < float("inf"):
             fps = 30.
-        while True:
-            ok, image = cap.read()
-            if not ok:
-                break
+        for previous, image, following in _frame_windows(cap):
             if not count:
                 height, width = image.shape[:2]
             i = count
@@ -56,6 +64,8 @@ def scan(video, detector, args):
                 continue
             if (i-start) % (20*stride) == 0:
                 print(f"[Ball] Scanning frame {i}", flush=True)
+            if detector.ball_input == "3frame":
+                image = stack_ball_frames(previous, image, following)
             boxes = detector.ball_model.predict(image, imgsz=detector.imgsz_a, conf=.04,
                                                 classes=detector.classes, max_det=5, verbose=False)[0].boxes
             if boxes is not None and len(boxes):
@@ -139,10 +149,11 @@ def review_clip(video, directory, prefix, args):
         if not weights.is_file():
             raise FileNotFoundError(f"Missing ball model {weights}")
         runtime = InferenceDevice(args.device)
-        detector = TwoPassBallPerception(ball_weights=str(weights), runtime=runtime)
+        detector = TwoPassBallPerception(ball_weights=str(weights), runtime=runtime,
+                                         ball_input=getattr(args, "ball_input", "rgb"))
         info, points = scan(video, detector, args)
         review = dict(status="tracked" if points else "unavailable", model=weights.name)
-        result.update(info, inference=runtime.report, reviews={"ball": review})
+        result.update(info, ball_input=detector.ball_input, inference=runtime.report, reviews={"ball": review})
         if not points:
             review["reason"] = "No consistent moving ball track found"
         elif not args.check:

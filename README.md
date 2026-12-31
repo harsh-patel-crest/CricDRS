@@ -96,7 +96,7 @@ $job = curl.exe -fsS -F "video=@samples/match-v4.mp4" "$base/jobs?review=ball" |
 
 ## Start with one file or a folder
 
-Put the trusted model files in the project's `downloads` folder. The default LBW review requires `calibration.tflite` and `best.pt`. Keep `calibrationLarge.tflite` and `yolov8n-pose.pt` there too if available. Supply `--model-dir "D:\models"` to use an existing folder. Use Python with the packages in requirements.txt installed.
+Put the trusted model files in the project's `downloads` folder. The default LBW review requires `calibration.tflite` and `best.pt`. Keep `calibrationLarge.tflite` and `yolov8n-pose.pt` there too if available. Supply `--model-dir "D:\models"` to use an existing folder, or pass individual files with `--ball-model "D:\models\my-ball.pt"` and `--cal-model "D:\models\my-calibration.tflite"`. Without those flags, `run_auto.py` uses `<model-dir>/best.pt` and `<model-dir>/calibration.tflite`. Use Python with the packages in requirements.txt installed.
 
 From the project directory, run one of these commands.
 
@@ -109,9 +109,27 @@ python run_auto.py samples
 
 The first command runs the delivery and saves supported outputs. The second runs the camera, ball, trajectory and zoom checks without encoding videos. It still performs inference, which can take several minutes per clip on CPU. For a faster camera-only test, use `run_drs_poc.py --calibration-only` as described below. A camera-only pass says nothing about whether the ball can be tracked.
 
+To pass your own video or folder, give its path as the first argument. To store results somewhere else, add `--out-dir "D:\reviews"`; each run still creates a new `review-*` folder inside it. To process only the first ten sorted clips in a folder, add `--limit 10`. For example:
+
+~~~powershell
+python run_auto.py "D:\videos\my-delivery.mp4" --out-dir "D:\reviews" --ball-model "D:\models\custom-best.pt"
+python run_auto.py "D:\videos\match-clips" --limit 10 --out-dir "D:\reviews" --check
+~~~
+
+Use `--ball-input 3frame` only with ball checkpoints trained on three stacked grayscale frames (previous, current, next in B, G, R order). The default `--ball-input rgb` keeps the existing single-color-frame detector input unchanged. The same flag is available on `run_drs_poc.py` and `run_zoom.py` and is forwarded by `run_auto.py` to both pipelines.
+
+~~~powershell
+python run_auto.py samples --limit 10 --ball-model "new-models\cricket-ball-yolo26s-p2-3frame.pt" --ball-input 3frame
+python run_auto.py samples/match-v4.mp4 --ball-only --ball-model "new-models\cricket-ball-yolo26s-p2-3frame.pt" --ball-input 3frame
+~~~
+
 Folder mode examines direct children with MP4, MOV, M4V, AVI, MKV or WebM extensions. Use a folder of short, single-delivery clips with constant frame rates. The full tracker holds each decoded clip in memory. Long match recordings, edits spanning camera cuts, and side-on views are outside the intended use. Use `--pitch-length` in metres for a different pitch and `--batter-hand LHB` for a left-handed batter. The default pitch length is 20.1168 m. Supply the batter hand explicitly for line decisions.
 
 Each invocation gets a fresh `output/review-*` directory. The runner writes `results.json` after each clip, with its folder, camera coverage, effective frame rate, DRS status, zoom timing method and any failure advice. If a clip fails, the next one is still processed. A new folder prevents stale replays from being attributed to a failed run.
+
+If the estimated bounce-length uncertainty exceeds 2.5 m, the automatic pipeline skips the estimated 3D video and records the reason in `estimated_3d_skipped`. The 2D overlay remains available.
+
+After the first ball detection pass, a normal review also saves `<video>_overlay.mp4` and prints its path. Open this slow 2D replay even when DRS is unavailable. Teal marks show the independent visual track and a white ring marks a possible bounce. If no independent track is found, the replay uses fitted observations where available. Gold rings mark unverified candidates on frames without a selected observation. Gold segments distinguish interpolation or replay estimates from observations. Unsupported gaps remain open. The overlay cannot establish impact or an LBW decision. Runs with `--check` and clips that fail before ball detection do not produce it.
 
 | Result | Meaning |
 |---|---|
@@ -557,10 +575,11 @@ python run_zoom.py --video "$base\samples\v1.mp4" --bundle samples/videoplayback
 
 ## Full DRS replay on this PC
 
-Use PowerShell from the extracted CricDRS directory. Python 3.14.10 with the dependencies already installed was used for testing. The model files and source videos stay outside this package.
+Use PowerShell from the extracted CricDRS directory. Python 3.14.10 with the dependencies already installed was used for testing. The three-frame checkpoints are in `new-models/`. The default RGB, pose and calibration models belong in `downloads/`.
 
 ~~~powershell
-python -B -m unittest discover -v
+python -m pip install -r requirements-api.txt pytest httpx
+python -B -m pytest -q -rs tests side-umpire-calibration/tests
 $base = "$HOME\Desktop\astra-codebase\CricDRS-portrait-code"
 $models = "$base\downloads"
 python run_drs_poc.py --video "$base\samples\v5.mp4" --cal-model "$models\calibration.tflite" --ball-model "$models\best.pt" --pose-model "$models\yolov8n-pose.pt" --frame-range 22:61 --out-dir output --width 720 --extras
@@ -568,7 +587,7 @@ python run_drs_poc.py --video "$base\samples\v5.mp4" --cal-model "$models\calibr
 
 The frame range is inclusive and specific to the v5 test. Omit it for a different short clip. Record from behind the bowler with both wickets visible. The runner loads the whole clip into memory. Use trusted model files. Geometry defaults to RHB and a 20.1168 m pitch. An omitted batter hand remains unconfirmed for LBW. Use `--batter-hand LHB` and `--pitch-length` when needed. Without an explicit ball checkpoint the upstream detector may download one. The optional pose model supplies a rough lower-body region. It cannot confirm pad contact. The camera solver looks for calibrationLarge.tflite beside the main model if poses fail.
 
-For a fresh environment, install `python -m pip install -r requirements.txt`. For saved replays and unit tests only, use `python -m pip install -r requirements-render.txt`.
+For a fresh environment, install `python -m pip install -r requirements.txt`. For saved replays only, use `python -m pip install -r requirements-render.txt`.
 
 ## Short flights and missed bounces
 

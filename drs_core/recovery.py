@@ -92,6 +92,7 @@ def retry_joint(frames, cal, timing, pre, candidates, perc, solver, pad, mode, r
 def analyze(args, met, frames, cal, fps, timing, perc, solver, first, window, report):
     from .flight_recovery import recover_flight
     from .delivery_window import locate, off_lane
+    from .visual_recovery import needs_zoom, record_visual, visual_flight, zoom_turn
 
     # Keep the original mapping for downstream contact/deflection and Wide
     # reviews. Only the delivery fit and its retries use this restricted copy.
@@ -106,6 +107,8 @@ def analyze(args, met, frames, cal, fps, timing, perc, solver, first, window, re
             first = {i: row for i, row in first.items() if i <= bound["end"]}
             timing = dict(timing, delivery_end=bound["end"])
 
+    visual = visual_flight(first, timing)
+    record_visual(visual, report, timing, cal)
     try:
         fit, pad = _standard_analysis(args, met, frames, cal, fps, timing, perc, solver,
                                       first, window, report)
@@ -117,12 +120,16 @@ def analyze(args, met, frames, cal, fps, timing, perc, solver, first, window, re
         report["failure"] = str(exc)
 
     report.setdefault("initial_failure", report["failure"])
+    if needs_zoom(visual, timing, cal=cal, window=window):
+        visual = zoom_turn(frames, cal, timing, first, perc, visual, report, window)
     fit, review = recover_flight(frames, cal, timing, first, perc, solver, report,
-                                 args.allow_estimated)
+                                 args.allow_estimated, visual=visual)
     if fit is not None:
         report.pop("failure", None)
         report.pop("estimate", None)
         return fit, None
+    if report.get("turn_fit_failure"):
+        report["failure"] = report["turn_fit_failure"]
     if review is not None:
         report["estimate"] = review
         report["image_turn_frame"] = review["image_turn_frame"]
@@ -188,6 +195,11 @@ def _standard_analysis(args, met, frames, cal, fps, timing, perc, solver, first,
     report["stage"] = "post-bounce flight"
     bounce = pre["t_bounce_abs"]
     report["initial_bounce_frame"] = int(np.argmin(abs(times-bounce)))
+    # Retain measured pixels even if the subsequent joint fit is rejected.
+    report["incoming_pixels"] = [
+        dict(frame=int(p["frame"]), u=float(p["u"]), v=float(p["v"]))
+        for p in pre["pre_inliers"]
+    ]
     if len(pre["pre_inliers"]) >= 5 and report.get("camera_profile") == "close":
         report["incoming_span"] = [int(pre["pre_inliers"][0]["frame"]),
                                    int(pre["pre_inliers"][-1]["frame"])]
