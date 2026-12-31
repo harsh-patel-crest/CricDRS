@@ -32,7 +32,7 @@ class ReviewOptions(BaseModel):
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
-    review: Literal["lbw", "wide", "bowled", "auto", "runout"] = "lbw"
+    review: Literal["lbw", "wide", "bowled", "auto", "runout", "noball", "ball"] = "lbw"
     check: bool = Field(False, description="Run inference without rendering replay videos")
     width: int = Field(720, ge=180, le=2160, multiple_of=18)
     pitch_length: float = Field(DEFAULT_PITCH_LENGTH, gt=0, description="Pitch length in metres")
@@ -58,7 +58,12 @@ class ReviewOptions(BaseModel):
     wide_passed: bool = False
     wide_body_contact: bool = False
     test_strict_leg: bool = False
+    wide_match: str | None = None
+    waist_height_m: float | None = None
+    wide_guard_m: float | None = None
+    wide_start_frame: int | None = None
     break_frame: int | None = Field(None, ge=0)
+    wicket_mode: Literal["auto", "bails", "led", "contact"] = "auto"
     wicket_box: tuple[int, int, int, int] | None = None
     crease_point: tuple[int, int] | None = None
     runout_decision: Literal["out", "not-out"] | None = None
@@ -184,8 +189,9 @@ def create_app(*, output_dir: Path = ROOT / "output" / "api",
     app = FastAPI(title="CricDRS", lifespan=lifespan,
                   description="Upload one delivery, poll its status URL and download available replays.")
 
-    def missing_models():
-        return [name for name in REQUIRED_MODELS if not (model_dir / name).is_file()]
+    def missing_models(review="lbw"):
+        required = {"noball": ("yolov8n-pose.pt",), "ball": ("best.pt",)}.get(review, REQUIRED_MODELS)
+        return [name for name in required if not (model_dir / name).is_file()]
 
     @app.get("/health")
     async def health():
@@ -204,7 +210,7 @@ def create_app(*, output_dir: Path = ROOT / "output" / "api",
             raise HTTPException(422, "Empty video.")
         if video.size > MAX_UPLOAD:
             raise HTTPException(413, "Maximum upload is 128 MiB.")
-        if options.review != "runout" and (missing := missing_models()):
+        if options.review != "runout" and (missing := missing_models(options.review)):
             raise HTTPException(503, f"Missing model files: {', '.join(missing)}")
         if len(active) >= MAX_PENDING:
             raise HTTPException(503, "Review queue full.", headers={"Retry-After": "30"})

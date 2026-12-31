@@ -69,6 +69,8 @@ def flights(pre, cal, timing, solver, aggressive):
     t = timing["t_true"] - pre["t_bounce_abs"]
     ids = np.flatnonzero((t > .005) & (t <= (.60 if aggressive else .45))
                          & ~timing["is_dup"] & cal["valid_pose"])
+    if "delivery_end" in timing:
+        ids = ids[ids <= timing["delivery_end"]]
     vx, vy, vz = pre["v_at_bounce"]
     angles = [-8, -4, 0, 4, 8] if aggressive else [-8, 0, 8]
     velocities = []
@@ -149,12 +151,45 @@ def bracketed(point, points, times, diameter):
     return np.linalg.norm(delta) <= max(2.,.5*diameter)
 
 
+def supported_options(rows, path, times, diameters):
+    """Also test a branch selected from both sides of each cluttered exposure.
+
+    Compare residuals relative to the same physical hypothesis. Predictions
+    only rank raw candidates. No extrapolated coordinates enter the fit.
+    """
+    greedy = [max(options, key=lambda item: item[0])[1] for _, options in rows]
+    yield greedy
+    if len(rows) < 3 or all(len(options) == 1 for _, options in rows):
+        return
+    selected = list(greedy)
+    for k in range(1, len(rows)-1):
+        i, options = rows[k]
+        if len(options) == 1:
+            continue
+        a, b = rows[k-1][0], rows[k+1][0]
+        if not times[a] < times[i] < times[b] or times[b]-times[a] > MAX_OBSERVATION_GAP+1e-6:
+            continue
+        left, right = greedy[k-1], greedy[k+1]
+        if any(p["source"] not in DETECTOR_SOURCES for p in (left, right)):
+            continue
+        ratio = (times[i]-times[a])/(times[b]-times[a])
+        expected = (path[i] + (1-ratio)*([left["u"], left["v"]]-path[a])
+                    + ratio*([right["u"], right["v"]]-path[b]))
+        def merit(option):
+            score, p = option
+            distance = np.linalg.norm([p["u"], p["v"]]-expected)
+            return score - distance/max(1.5, .35*diameters[i])
+        selected[k] = max(options, key=merit)[1]
+    if any(a is not b for a,b in zip(selected,greedy)):
+        yield selected
+
+
 def rank_tracks(candidates, velocities, paths, diameters, timing, bounce, limit=4):
     """One raw observation per timestamp. Compare competing bounce hypotheses."""
     times = timing["t_true"]
     ranked = []
     for vel, path in zip(velocities, paths):
-        points = []
+        rows = []
         for i, diameter in diameters.items():
             if not np.isfinite(path[i]).all():
                 continue
@@ -174,31 +209,18 @@ def rank_tracks(candidates, velocities, paths, diameters, timing, bounce, limit=
                 if merit > 0:
                     options.append((merit,p))
             if options:
-                points.append(max(options, key=lambda pair: pair[0])[1])
-        if len(points) < 3:
+                rows.append((i, options))
+        if len(rows) < 3:
             continue
-        points = smooth_support(points, times, path)
-        points = [p for p in points if p["source"] != "recovery_bracketed_motion"
-                  or bracketed(p, points, times, diameters[p["frame"]])]
-        run, last = [], bounce
-        for p in points:
-            now = times[p["frame"]]
-            if now <= last:
-                continue
-            if now-last > MAX_OBSERVATION_GAP + 1e-6:
-                break
-            run.append(p)
-            last = now
-        if len(run) < 3 or not any(p["source"] in DETECTOR_SOURCES for p in run):
-            continue
-        coords = np.array([[p["u"],p["v"]] for p in run])
-        predicted = path[[p["frame"] for p in run]]
-        # Reject chains fixed to a patch of background or consisting of speckle.
-        if np.max(np.linalg.norm(coords-coords[0],axis=1)) < 3.:
-            continue
-        rms = np.sqrt(np.mean(np.sum((coords-predicted)**2,axis=1)))
-        score = sum((1. if p["source"] in DETECTOR_SOURCES else .4)+p["conf"] for p in run)-.23*rms
-        ranked.append((float(score),vel,run))
+        for points in supported_options(rows, path, times, diameters):
+            run = _supported_run(points, path, times, diameters, bounce)
+            if run:
+                coords = np.array([[p["u"],p["v"]] for p in run])
+                predicted = path[[p["frame"] for p in run]]
+                errors = coords-predicted
+                rms = np.sqrt(np.mean(np.sum(errors**2,axis=1)))
+                score = sum((1. if p["source"] in DETECTOR_SOURCES else .4)+p["conf"] for p in run)-.23*rms
+                ranked.append((float(score),vel,run))
     seen = set()
     for score, vel, run in sorted(ranked, key=lambda item:item[0], reverse=True):
         key = tuple((p["frame"],round(p["u"]),round(p["v"])) for p in run)
@@ -208,4 +230,25 @@ def rank_tracks(candidates, velocities, paths, diameters, timing, bounce, limit=
         yield vel, run
         if len(seen) >= limit:
             return
+
+
+def _supported_run(points, path, times, diameters, bounce):
+    points = smooth_support(points, times, path)
+    points = [p for p in points if p["source"] != "recovery_bracketed_motion"
+              or bracketed(p, points, times, diameters[p["frame"]])]
+    run, last = [], bounce
+    for p in points:
+        now = times[p["frame"]]
+        if now <= last:
+            continue
+        if now-last > MAX_OBSERVATION_GAP + 1e-6:
+            break
+        run.append(p)
+        last = now
+    if len(run) < 3 or not any(p["source"] in DETECTOR_SOURCES for p in run):
+        return []
+    coords = np.array([[p["u"],p["v"]] for p in run])
+    if np.max(np.linalg.norm(coords-coords[0],axis=1)) < 3.:
+        return []
+    return run
 

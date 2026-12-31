@@ -32,14 +32,13 @@ def _chalk(frame, line, scale, centre):
     return float(peak-radius+(around[2]-around[0])/around.sum())
 
 
-def _geometry(cal, i):
-    """Local popping crease and pixel rays intersecting the pitch or a vertical plane."""
+def camera_rays(cal, i):
+    """Return projection and ray/plane intersection for a valid camera pose."""
     k = np.asarray(cal["K"],float)
     rv,tv = (np.array(cal[key][i],float).reshape(3) for key in ("rvecs","tvecs"))
     dist = np.asarray(cal["dist"],float)
     rot = cv2.Rodrigues(rv)[0]
     eye = -rot.T@tv
-    length = cal.get("pitch_length_m",DEFAULT_PITCH_LENGTH)
     def project(xyz):
         return cv2.projectPoints(np.asarray(xyz,float),rv,tv,k,dist)[0][:,0]
     def intersect(pixels, axis=2, value=0.):
@@ -50,6 +49,13 @@ def _geometry(cal, i):
         ratio = (value-eye[axis])/rays[:,axis,None]
         return eye+rays*ratio if np.all(ratio>0.) else None
 
+    return project, intersect
+
+
+def _geometry(cal, i):
+    """Local popping crease and pixel rays intersecting the pitch or a vertical plane."""
+    length = cal.get("pitch_length_m",DEFAULT_PITCH_LENGTH)
+    project, intersect = camera_rays(cal, i)
     crease_y = length-OFFSET
     line = project([[x,crease_y,0] for x in np.linspace(-1.2,1.2,301)])
     scale = np.linalg.norm(line[-1]-line[0])/2.4

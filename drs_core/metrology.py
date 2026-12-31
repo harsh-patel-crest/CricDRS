@@ -132,6 +132,8 @@ def _pose_consensus(poses, image_size):
 
 
 class StumpMetrology:
+    batter_region = None
+
     def __init__(self, tflite_path: str, pitch_length_m: float = DEFAULT_PITCH_LENGTH):
         from ai_edge_litert.interpreter import Interpreter
         self.model_path = Path(tflite_path)
@@ -182,6 +184,8 @@ class StumpMetrology:
         self.interp.set_tensor(self.in_det["index"], inp)
         self.interp.invoke()
         out = self.interp.get_tensor(self.out_det["index"])[0]  # [12, H, W]
+        from .active_pitch import restrict_peaks
+        restrict_peaks(out, frame_bgr, (scale, pad_l, pad_t, x_off, y_off), self.batter_region)
 
         pts = np.zeros((12, 2), dtype=np.float64)
         confs = np.zeros((12,), dtype=np.float64)
@@ -460,6 +464,7 @@ class StumpMetrology:
         missing = [idx for idx in kf_indices if idx not in primary]
         if missing and alternate.is_file() and alternate.resolve() != self.model_path.resolve():
             backup = StumpMetrology(str(alternate), self.pitch_length_m)
+            backup.batter_region = self.batter_region
             combined = {i: raw[i] for i in primary}
             for idx in missing:
                 result = measure(backup, idx)
@@ -496,6 +501,7 @@ class StumpMetrology:
         alternate = Path(fallback) if fallback else self.model_path.with_name("calibrationLarge.tflite")
         if alternate.is_file() and alternate.resolve() != self.model_path.resolve():
             models.append(StumpMetrology(str(alternate), self.pitch_length_m))
+            models[-1].batter_region = self.batter_region
         observations = []
         for i, frame in enumerate(frames):
             detections = []
@@ -524,6 +530,13 @@ class StumpMetrology:
         n = len(frames)
         tolerance = max(10., .018 * max(W, H))
         kf_ids = sorted(locked_kfs)
+        if self.batter_region is not None:
+            # Mixed crease/stump recovery must agree with the same batting end.
+            x, y, u, v = self.batter_region
+            for pose in locked_kfs.values():
+                px, py = pose["reproj_2d"][2]
+                if not (x <= px <= u and y <= py <= v):
+                    raise TrackingUnavailable("Projected wicket conflicts with the active batter")
         first = locked_kfs[kf_ids[0]]
         K_locked, dist_locked = first["K"], first["dist"]
         f_locked, k1_locked = first["f"], first["k1"]

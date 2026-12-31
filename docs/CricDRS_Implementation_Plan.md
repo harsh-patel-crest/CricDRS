@@ -331,6 +331,8 @@ No team, weekly hours or deadline have been committed. This example uses two peo
 
 ### 7.3 How to add the future side camera
 
+See the [synchronized camera pilot](SYNCED_CAMERA_PLAN.md) for the current code integration points, saved-batch findings and a 30-delivery field test.
+
 **Which end to buy for first?** If disputed stumpings, striker-end run-outs and LBW timing dominate, put the camera along the striker’s popping crease. If oversteps dominate, put it along the bowler’s popping crease. For practice, move the same camera between drills and recalibrate. A single tightly framed camera cannot cover both ends at the same time. With ends changing between overs, label the physical end separately from batting and bowling roles.
 
 | Feature | Main camera contributes | Best additional view and constraint |

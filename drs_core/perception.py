@@ -12,7 +12,7 @@ import numpy as np
 import cv2
 from .inference import InferenceDevice, YoloDetector
 from .ball_input import ball_crop
-from .metrology import BALL_RADIUS_M, DEFAULT_PITCH_LENGTH, project_box_roi
+from .metrology import BALL_RADIUS_M, DEFAULT_PITCH_LENGTH, STUMP_HEIGHT, project_box_roi
 
 
 def _aligned_motion(frames, transforms, idx, rect):
@@ -41,6 +41,7 @@ class TwoPassBallPerception:
         imgsz_b: int = 640,
         runtime: InferenceDevice | None = None,
         ball_input: str = "rgb",
+        pose_detector=None,
     ):
         self.ball_input = ball_input
         if ball_weights is None:
@@ -50,7 +51,7 @@ class TwoPassBallPerception:
         self.runtime = runtime or InferenceDevice()
         self.ball_model = YoloDetector(ball_weights, self.runtime, "ball")
         self.pose_weights = pose_weights
-        self._pose_model = None
+        self._pose_model = pose_detector
 
         # Auto-filter COCO 80-class models (e.g. yolo26x.pt) to class 32 ('sports ball')
         names = getattr(self.ball_model, "names", {})
@@ -152,11 +153,13 @@ class TwoPassBallPerception:
                             "source": "winB",
                         })
 
-            # Deduplicate overlapping Window A/B detections (within 10 px), prefer higher conf
+            # Do not merge a tiny ball into a shoe or a nearby stationary ball.
             raw_dets.sort(key=lambda d: d["conf"], reverse=True)
             merged = []
             for d in raw_dets:
-                if all(np.hypot(d["u"] - m["u"], d["v"] - m["v"]) > 10.0 for m in merged):
+                if all(np.hypot(d["u"] - m["u"], d["v"] - m["v"]) >
+                       np.clip(.55*min(max(d["bw"],d["bh"]),max(m["bw"],m["bh"])), 2., 10.)
+                       for m in merged):
                     merged.append(d)
                 if len(merged) >= top_k:
                     break
@@ -189,6 +192,8 @@ class TwoPassBallPerception:
         times = timing["t_true"] if timing is not None else np.arange(n) / fps
         f_start = max(1, int(np.searchsorted(times, t_b)))
         f_end = min(n - 2, int(np.searchsorted(times, t_b + max_post_sec)))
+        if timing is not None:
+            f_end = min(f_end, timing.get("delivery_end", f_end))
         merged_cands = {k: list(v) for k, v in existing_cands.items()}
         ball_input = getattr(self, "ball_input", "rgb")
 
@@ -274,7 +279,8 @@ class TwoPassBallPerception:
 
             cur = list(merged_cands.get(fidx, []))
             for nd in new_dets:
-                if all(np.hypot(nd["u"] - m["u"], nd["v"] - m["v"]) > 7.0 for m in cur):
+                if all(np.hypot(nd["u"] - m["u"], nd["v"] - m["v"]) >
+                       np.clip(.55*diameter, 2., 7.) for m in cur):
                     cur.append(nd)
             if cur:
                 cur.sort(key=lambda d: ("motion" in d["source"], -d["conf"]))
@@ -311,17 +317,27 @@ class TwoPassBallPerception:
 
         stump_pr, _ = cv2.projectPoints(np.array([[0.0, L, 0.35]]), rv, tv, K, dist)
         sx, sy = stump_pr.reshape(-1, 2)[0]
+        ends = cv2.projectPoints(np.array([[0., L, 0.], [0., L, STUMP_HEIGHT]]), rv, tv, K, dist)[0][:,0]
+        wicket_height = np.linalg.norm(ends[0]-ends[1])
         boxes = res.boxes.xyxy.cpu().numpy()
         kpts = res.keypoints.xy.cpu().numpy() if res.keypoints is not None else None
 
-        best_i, best_d = 0, 1e9
+        best_i, best_d = None, float("inf")
         for i, (bx0, by0, bx1, by1) in enumerate(boxes):
             cx, cy = x0 + 0.5 * (bx0 + bx1), y0 + 0.5 * (by0 + by1)
-            d = float(np.hypot(cx - sx, cy - sy))
+            # Check ground and scale before proximity. A foreground bowler
+            # crossing the projected wicket is not a batter pose.
+            height = by1-by0
+            if (not .85*wicket_height <= height <= 3.8*wicket_height or
+                    abs(y0+by1-ends[0,1]) > 1.15*wicket_height or abs(cx-sx) > 2.4*wicket_height):
+                continue
+            d = float(np.hypot(cx - sx, cy - sy) + .5*abs(y0+by1-ends[0,1]))
             if d < best_d:
                 best_d = d
                 best_i = i
 
+        if best_i is None:
+            return None
         bx0, by0, bx1, by1 = boxes[best_i]
         full_box = [float(x0 + bx0), float(y0 + by0), float(x0 + bx1), float(y0 + by1)]
         pad_box = [

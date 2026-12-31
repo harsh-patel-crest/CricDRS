@@ -99,17 +99,15 @@ def tracking_issues(drs, cal):
     return reasons
 
 
-def compute_true_frame_timing(frames: list[np.ndarray], nominal_fps: float, capture_fps: float | None = None) -> dict:
-    """
-    Detect exact duplicate frames (e.g. 25fps->30fps 3:2 pulldown) and compute
-    true physical timestamps t_true[i] + is_duplicate[i] mask.
-    """
+def compute_true_frame_timing(frames: list[np.ndarray], nominal_fps: float,
+                              capture_fps: float | None = None, timestamps=None) -> dict:
+    """Keep local presentation intervals. A quiet background is not a repeated exposure."""
     n = len(frames)
     is_dup = np.zeros(n, dtype=bool)
     for i in range(1, n):
-        d = float(np.mean(np.abs(frames[i][::8, ::8].astype(np.float32) - frames[i - 1][::8, ::8].astype(np.float32))))
-        if d < 0.5:
-            is_dup[i] = True
+        # Confirm across all pixels, including a ball smaller than the sampling grid.
+        if np.array_equal(frames[i][::8, ::8], frames[i-1][::8, ::8]):
+            is_dup[i] = np.array_equal(frames[i], frames[i-1])
 
     n_unique = int(np.sum(~is_dup))
     # Capture rate and container playback rate can differ on slow-motion exports.
@@ -118,19 +116,36 @@ def compute_true_frame_timing(frames: list[np.ndarray], nominal_fps: float, capt
         raise ValueError("Capture FPS must be finite and positive")
     eff_fps = rate * (n_unique - 1) / (n - 1) if n_unique > 1 else rate
 
+    pts = np.asarray(timestamps, dtype=float)
+    valid_pts = (capture_fps is None and n > 1 and pts.shape == (n,)
+                 and np.isfinite(pts).all() and np.all(np.diff(pts) > 0))
+    variable = valid_pts and np.max(np.abs(np.diff(pts)*rate-1)) > .08
     cadence = None
-    if capture_fps is None and n_unique == n:
+    if capture_fps is None and n_unique == n and not variable:
         from .cadence import detect_cadence
         cadence = detect_cadence(frames)
     if cadence:
+        source = "optical_flow"
         pattern = cadence["pattern"]
         unit = 1. / (eff_fps * float(np.mean(pattern)))
         t_true = np.r_[0, np.cumsum(np.resize(pattern, n-1))] * unit
         cadence["intervals_ms"] = [round(1000*unit*p, 4) for p in pattern]
+    elif (valid_pts or n_unique == n or is_dup[-1] or n_unique < 3
+          or np.ptp(np.diff(np.flatnonzero(~is_dup))) > 1):
+        source = "presentation" if valid_pts else "capture" if capture_fps else "nominal"
+        clock = pts-pts[0] if valid_pts else np.arange(n)/rate
+        # A repeated image adds no observation but time continues to elapse.
+        # In particular a freeze at the end must never stretch the run-up.
+        t_true = clock[np.maximum.accumulate(np.where(is_dup, 0, np.arange(n)))]
+        if n_unique > 1:
+            eff_fps = 1. / np.median(np.diff(clock))
     else:
+        # Untimestamped, evenly distributed pulldown retains the supplied duration.
+        source = "uniform"
         t_true = (np.arange(n) - np.cumsum(is_dup)) / eff_fps
 
     return {
+        "time_source": source,
         "nominal_fps": float(nominal_fps),
         "capture_fps": float(rate),
         "effective_fps": float(eff_fps),

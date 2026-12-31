@@ -91,7 +91,9 @@ def run(args, check=False):
                         model(args.cal_model, "calibration.tflite"), model(args.ball_model, "best.pt"),
                         model(args.pose_model, "yolov8n-pose.pt"), args.force_zoom, manual, args.center,
                         args.landmarks, args.pitch_length, getattr(args, "device", "auto"),
-                        ball_input=ball_input)
+                        ball_input=ball_input,
+                        delivery_window=getattr(args, "delivery_window", None),
+                        batter_region=getattr(args, "batter_region", None))
     if not np.isfinite(target.centers).all():
         raise ValueError("Non-finite zoom coordinates.")
     i = target.frame

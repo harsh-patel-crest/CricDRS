@@ -154,7 +154,7 @@ def render_3d_studio_html(drs: dict, cal: dict, out_html_path: str):
     """Generate a CDN-backed interactive Three.js 3D DRS Replay Studio."""
     from .replay_review import replay_review
     review = replay_review(drs,cal)
-    drs = dict(drs, verdict=review.cards, r_impact=None if review.marker is None else review.marker.tolist(),
+    drs = dict(drs, verdict=review.display_cards, r_impact=None if review.marker is None else review.marker.tolist(),
                curves_3d=dict(drs["curves_3d"], post_to_impact=review.post.tolist(),
                               projected_to_stumps=review.future.tolist()))
     bundle = {
@@ -235,7 +235,7 @@ const L = DATA.pitch_length;
 function badgeCls(txt) {{
   const u = txt.toUpperCase();
   if (u === 'OUT' || u === 'HITTING' || u === 'IN LINE') return 'badge b-red';
-  if (u.includes('UMPIRE') || u === 'NO CALL' || u === 'UNKNOWN' || u === 'OUTSIDE') return 'badge b-amb';
+  if (u.includes('UMPIRE') || u === 'NO CALL' || u === 'NO DECISION' || u === 'UNKNOWN' || u === 'OUTSIDE') return 'badge b-amb';
   return 'badge b-grn';
 }}
 document.getElementById('sub-meta').textContent = `RK4 Drag Fit • ${{D.n_pre_inliers}} pre + ${{D.n_post_inliers}} post inliers • RMSE ${{D.rmse_px.toFixed(2)}} px`;

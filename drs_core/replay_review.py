@@ -18,6 +18,13 @@ class ReplayReview:
     cards: dict
     basis: str
 
+    @property
+    def display_cards(self):
+        """Keep the legacy model categories separate from the published decision."""
+        if self.basis in ("estimated", "unverified"):
+            return dict(self.cards, decision="NO DECISION")
+        return self.cards
+
 
 def _line(x, hand, radius=0.):
     if abs(x) <= WICKET_OUTER_HALF_W:

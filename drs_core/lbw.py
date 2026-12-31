@@ -152,6 +152,16 @@ def review_delivery(track, estimate, frames, first, cal, timing, solver, detecto
         contact = check_stance(flight,original,contact,frames,cal,timing,solver,cached_pose)
     if flight and "curves_3d" in flight:
         classify_contact(contact,wicket_motion(flight,frames,cal,timing))
+        # Report the strength of the visual cue separately from track quality
+        # and reviewed facts. The last inlier is never evidence of contact.
+        joint = contact.get("interception", {})
+        contact["visual_support"] = (
+            "conflicting" if contact["classification"] == "ambiguous" or
+            any(contact.get(key, {}).get("status") == "conflict" for key in ("stance","interception"))
+            else "corroborated" if joint.get("status") in ("supported","refined") and
+            contact["classification"] in ("bat_candidate","pad_candidate")
+            else "deflection_only" if contact.get("deflection")
+            else "unresolved")
         flight["bounce_review"] = bounce_review(flight,cal,timing,facts.get("hand"))
         if "projection_check" in flight:
             flight["projection_check"]["displayed"] = bool(project and "projection_review" in flight)

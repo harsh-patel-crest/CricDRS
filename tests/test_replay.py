@@ -30,6 +30,14 @@ class ReplayTests(unittest.TestCase):
             expected = np.c_[src,np.ones(len(src))] @ shot.affine.T
             np.testing.assert_allclose(shot.camera.project(points)[0],expected,atol=.01)
 
+    def test_bounce_margins_do_not_add_a_replay_overlay(self):
+        for shot, cal in self.shots:
+            line = shot.review.cards["pitching"]
+            drs = dict(shot.drs, bounce_review=dict(line=line, margin_xy_m=[.25, 1.5]))
+            replay = PortraitReplay(shot.frames, cal, dict(nominal_fps=shot.fps), drs, shot.w)
+            for sec in (4.5, 10.5):
+                np.testing.assert_array_equal(replay.draw(sec), shot.draw(sec))
+
     def test_visible_geometry(self):
         for shot,_ in self.shots:
             points = np.vstack([*shot.curves,[0.,0.,0.],[0.,shot.length,0.]])

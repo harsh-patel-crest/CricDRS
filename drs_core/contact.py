@@ -123,6 +123,17 @@ def deflection(track, first, cal, timing, solver, end):
             match = _change(track, cal, solver, end, run, t, fps)
             if match:
                 return match
+    # A bat edge or pad can hide one interior exposure. Only accept a
+    # unique four-detection solution across that gap, never a filled pixel.
+    if len(rows) == 5 and t[rows[0][0]]-t[end] <= .10:
+        alternatives = []
+        for skip in (1,2,3):
+            run = rows[:skip]+rows[skip+1:]
+            match = _change(track, cal, solver, end, run, t, fps)
+            if match and match["residual_px"] <= 2. and match["score_gain"] >= 14:
+                alternatives.append(dict(match, excluded_frame=rows[skip][0]))
+        if len(alternatives) == 1:
+            return alternatives[0]
     return None
 
 

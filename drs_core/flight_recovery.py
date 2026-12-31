@@ -198,7 +198,7 @@ def departures(frames, cal, timing, first, perc, incoming, size, report):
     beam = [(0., [], initial, origin, last)]
     completed = []
     misses = 0
-    for i in range(last+1, len(frames)):
+    for i in range(last+1, min(len(frames), timing.get("delivery_end", len(frames)-1)+1)):
         if not continuous(cal, last, i) or times[i]-times[last] > .45:
             break
         if timing["is_dup"][i]:
@@ -276,11 +276,16 @@ def recover_flight(frames, cal, timing, first, perc, solver, report, allow_estim
         return None, None
     length = solver.pitch_length_m
     review = None
-    seeds = [(score, path, size, []) for score, path, size in incoming_paths(first, cal, timing)[:4]]
+    from .delivery_window import same_approach
+    paths = incoming_paths(first, cal, timing)
+    eligible = [entry for entry in paths if same_approach(entry[1], timing["t_true"], report)]
+    if len(eligible) < len(paths):
+        report["disjoint_paths_rejected"] = len(paths)-len(eligible)
+    seeds = [(score, path, size, []) for score, path, size in eligible[:4]]
     if visual and len(visual["incoming"]) >= 5:
         path, post = visual["incoming"], visual["outgoing"]
         end = (post or path)[-1]["frame"]
-        if continuous(cal, path[0]["frame"], end):
+        if same_approach(path, timing["t_true"], report) and continuous(cal, path[0]["frame"], end):
             ground = ground_point(path[-1], cal)
             if ground is not None:
                 seeds.insert(0, (sum(1+p["conf"] for p in path), path, ground[1], post))
