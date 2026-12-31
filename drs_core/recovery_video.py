@@ -80,7 +80,27 @@ def draw_calibration(image, cal, i, scale):
     return "Interpolated"
 
 
-def render_review(frames, fps, cal, report, result, path, fit=None, estimate=False, calibration=False):
+def draw_overlay(image, i, points, candidates, scale):
+    """Connect only consecutive observations. Unverified candidates stay separate."""
+    previous = None
+    for frame, point in points.items():
+        if frame > i:
+            break
+        center = pixel(point, scale)
+        if previous and frame == previous[0] + 1:
+            cv2.line(image, previous[1], center, INK, 6, cv2.LINE_AA)
+            cv2.line(image, previous[1], center, TEAL, 3, cv2.LINE_AA)
+        cv2.circle(image, center, 3, TEAL, -1, cv2.LINE_AA)
+        previous = frame, center
+    if i in points:
+        cv2.circle(image, pixel(points[i], scale), 13, TEAL, 2, cv2.LINE_AA)
+    else:
+        for p in candidates.get(i, []):
+            cv2.circle(image, pixel(p, scale), 9, GOLD, 2, cv2.LINE_AA)
+
+
+def render_review(frames, fps, cal, report, result, path, fit=None, estimate=False, calibration=False,
+                  overlay=None):
     """Show measured pixels and search areas. Never feed this video back to tracking."""
     searches = report.get("first_search", {}).get("search", []) + report.get("search", [])
     rows = {r["frame"]: r for r in searches + report.get("turn_search", [])}
@@ -108,6 +128,20 @@ def render_review(frames, fps, cal, report, result, path, fit=None, estimate=Fal
         first, last = 0, len(frames)-1
         title = "CAMERA ALIGNMENT   /   NO VERDICT"
         caption = "Projected positions     Teal  creases     Gold  wickets"
+    if overlay is not None:
+        observed = fit["inliers"] if fit else report.get("incoming_pixels", [])
+        visual = report.get("visual", {})
+        if visual:
+            observed = visual["points"]
+        tracked = dict(sorted((int(p["frame"]), p) for p in observed))
+        first, last = 0, len(frames)-1
+        title = "2D BALL OVERLAY   /   " + ("FITTED OBSERVATIONS" if fit else "NO VERDICT")
+        caption = "Teal  fitted pixels     Gold  unverified candidates"
+        if visual:
+            title = "2D ONLY   /   " + visual["status"].upper()
+            caption = "Teal  visual track     Gold  candidates     White  possible bounce"
+        if not tracked:
+            caption = "Gold  unverified candidates" if overlay else "No ball candidates detected"
     with tempfile.TemporaryDirectory(dir=path.parent) as folder:
         tmp = Path(folder)/"review.mp4"
         command = [get_ffmpeg_exe(), "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgr24",
@@ -118,7 +152,12 @@ def render_review(frames, fps, cal, report, result, path, fit=None, estimate=Fal
             for i in range(first,last+1):
                 image = cv2.resize(frames[i], (W,H), interpolation=cv2.INTER_AREA)
                 row = rows.get(i)
-                if calibration:
+                if overlay is not None:
+                    draw_overlay(image, i, tracked, overlay, scale)
+                    turn = visual.get("bounce_frame")
+                    if turn in tracked and i >= turn:
+                        cv2.circle(image, pixel(tracked[turn], scale), 8, WHITE, 2, cv2.LINE_AA)
+                elif calibration:
                     source = draw_calibration(image,cal,i,scale)
                 elif estimate:
                     trail(image, i, points, cal["frame_motion"], scale)
@@ -136,7 +175,12 @@ def render_review(frames, fps, cal, report, result, path, fit=None, estimate=Fal
                 label(canvas,title,(16,33),canvas_w-32,GOLD if estimate else TEAL,.78)
                 label(canvas,caption,(16,H+76),canvas_w-32,WHITE,.58)
                 detail = f"Frame {i}   /   {fps:.2f} fps source"
-                if calibration:
+                if overlay is not None:
+                    if visual:
+                        detail += f"   /   {visual['incoming']} incoming   /   {visual['outgoing']} rebound   /   No verdict"
+                    else:
+                        detail += f"   /   {len(tracked)} fitted frames   /   {len(overlay)} candidate frames"
+                elif calibration:
                     detail += "   /   " + source
                 elif cal is None or not cal["valid_pose"][i]:
                     detail += "   /   Camera unavailable"

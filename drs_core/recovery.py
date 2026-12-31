@@ -91,7 +91,10 @@ def retry_joint(frames, cal, timing, pre, candidates, perc, solver, pad, mode, r
 
 def analyze(args, met, frames, cal, fps, timing, perc, solver, first, window, report):
     from .flight_recovery import recover_flight
+    from .visual_recovery import record_visual, visual_flight, zoom_turn
 
+    visual = visual_flight(first, timing)
+    record_visual(visual, report)
     try:
         fit, pad = _standard_analysis(args, met, frames, cal, fps, timing, perc, solver,
                                       first, window, report)
@@ -103,8 +106,10 @@ def analyze(args, met, frames, cal, fps, timing, perc, solver, first, window, re
         report["failure"] = str(exc)
 
     report.setdefault("initial_failure", report["failure"])
+    if len(visual["outgoing"]) < 3:
+        visual = zoom_turn(frames, cal, timing, first, perc, visual, report, window)
     fit, review = recover_flight(frames, cal, timing, first, perc, solver, report,
-                                 args.allow_estimated)
+                                 args.allow_estimated, visual=visual)
     if fit is not None:
         report.pop("failure", None)
         report.pop("estimate", None)
@@ -168,6 +173,11 @@ def _standard_analysis(args, met, frames, cal, fps, timing, perc, solver, first,
     report["stage"] = "post-bounce flight"
     bounce = pre["t_bounce_abs"]
     report["initial_bounce_frame"] = int(np.argmin(abs(times-bounce)))
+    # Retain measured pixels even if the subsequent joint fit is rejected.
+    report["incoming_pixels"] = [
+        dict(frame=int(p["frame"]), u=float(p["u"]), v=float(p["v"]))
+        for p in pre["pre_inliers"]
+    ]
     print(f"[Pre-Bounce] f0={pre['f0']} | {len(pre['pre_inliers'])} inliers | "
           f"RMSE={pre['rmse_px']:.2f}px | bounce Y={pre['r_bounce'][1]:.2f}m")
     candidates = perc.harvest_pass2_postbounce_cone(frames, cal, fps, pre, first, timing=timing)

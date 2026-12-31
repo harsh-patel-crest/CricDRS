@@ -280,7 +280,20 @@ def run_delivery(args, t0, json_path, report):
         raise TrackingUnavailable("Reviewed frame unavailable, duplicated or missing camera pose")
     solver = RK4DragPhysicsDRS(pitch_length_m=args.pitch_length, batter_hand=args.batter_hand or "RHB",
                                trim_tail=args.trim_tail, contact_frame=args.contact_frame)
-    drs, pad_info = analyze(args, met, frames, cal, fps, timing, perc, solver, cands1, frange, report)
+    drs = None
+    try:
+        drs, pad_info = analyze(args, met, frames, cal, fps, timing, perc, solver, cands1, frange, report)
+    finally:
+        if not args.check:
+            path = Path(args.out_dir) / f"{args.prefix}_overlay.mp4"
+            try:
+                render_review(frames, fps, cal, report, "2D", path, drs, overlay=cands1)
+            except (OSError, RuntimeError, cv2.error) as exc:
+                report["overlay_error"] = str(exc)
+                print(f"[Overlay unavailable] {exc}")
+            else:
+                report["overlay"] = path.name
+                print(f"[Ball overlay] {path}")
     if drs is not None:
         print(f"[Joint] bounce {drs['t_bounce_abs']:.4f}s | Y={drs['r_bounce'][1]:.2f}m | "
               f"{drs['n_pre_inliers']} pre, {drs['n_post_inliers']} post | "

@@ -98,6 +98,8 @@ Folder mode examines direct children with MP4, MOV, M4V, AVI, MKV or WebM extens
 
 Each invocation gets a fresh `output/review-*` directory. The runner writes `results.json` after each clip, with its folder, camera coverage, effective frame rate, DRS status, zoom timing method and any failure advice. If a clip fails, the next one is still processed. A new folder prevents stale replays from being attributed to a failed run.
 
+After the first ball detection pass, a normal review also saves `<video>_overlay.mp4` and prints its path. Open this slow 2D replay even when DRS is unavailable. Teal marks show the independent visual track and a white ring marks a possible bounce. If no independent track is found, the replay uses fitted observations where available. Gold rings mark unverified candidates on frames without a selected observation. Gaps remain open. The overlay cannot establish impact or an LBW decision. Runs with `--check` and clips that fail before ball detection do not produce it.
+
 | Result | Meaning |
 |---|---|
 | DRS TRACKED or RECOVERED | The trajectory passed the current evidence checks, directly or after recovery. A full replay is available in render mode. |

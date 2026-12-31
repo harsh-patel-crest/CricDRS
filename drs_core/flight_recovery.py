@@ -268,17 +268,27 @@ def _fill_incoming(frames, cal, timing, perc, path, size, report):
     return result
 
 
-def recover_flight(frames, cal, timing, first, perc, solver, report, allow_estimated):
+def recover_flight(frames, cal, timing, first, perc, solver, report, allow_estimated, visual=None):
     """Try independent bounce seeds after ordinary tracking and retries failed."""
     from .short_flight import estimate_flight
     if cal.get("alignment_only"):
         return None, None
     length = solver.pitch_length_m
     review = None
-    for score, path, size in incoming_paths(first, cal, timing)[:4]:
+    seeds = [(score, path, size, []) for score, path, size in incoming_paths(first, cal, timing)[:4]]
+    if visual and len(visual["incoming"]) >= 5:
+        path, post = visual["incoming"], visual["outgoing"]
+        end = (post or path)[-1]["frame"]
+        if continuous(cal, path[0]["frame"], end):
+            ground = ground_point(path[-1], cal)
+            if ground is not None:
+                seeds.insert(0, (sum(1+p["conf"] for p in path), path, ground[1], post))
+                report["visual_seed_frame"] = int(path[-1]["frame"])
+    for score, path, size, reverse in seeds:
         lead = _fill_incoming(frames, cal, timing, perc, path, size, report)
         branches = departures(frames, cal, timing, first, perc, lead, size, report)
-        for run in branches[:4]:
+        trials = ([reverse] if reverse else []) + branches[:4]
+        for run in trials:
             chain = lead + run
             # The last descending sample may be just before, exactly at,
             # or just after the actual bounce.
@@ -295,6 +305,8 @@ def recover_flight(frames, cal, timing, first, perc, solver, report, allow_estim
                         except TrackingUnavailable as exc:
                             report["turn_fit_failure"] = str(exc)
                         else:
+                            if run is reverse:
+                                report["visual_joint_recovery"] = True
                             report["independent_turn"] = int(lead[-1]["frame"])
                             return fit, None
                 if allow_estimated and post and (review is None or score+len(post) > review[0]):
@@ -303,10 +315,10 @@ def recover_flight(frames, cal, timing, first, perc, solver, report, allow_estim
                         review = score+len(post), estimate
         # A single departure cannot establish a sub-frame turn. Treat the
         # last measured low point as a provisional ground contact for review.
-        if allow_estimated and branches and review is None and len(branches[0]) == 1:
+        if allow_estimated and trials and review is None and len(trials[0]) in (1, 2):
             hit = timing["t_true"][lead[-1]["frame"]]
             bounce, _ = ground_point(lead[-1], cal)
-            estimate = estimate_flight(lead, branches[0], hit, bounce, cal, timing, solver)
+            estimate = estimate_flight(lead, trials[0], hit, bounce, cal, timing, solver)
             if estimate:
-                review = score, estimate
+                review = score+len(trials[0]), estimate
     return None, review[1] if review else None

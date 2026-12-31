@@ -41,6 +41,7 @@ def assess(video, directory, args):
         return review_clip(video, directory, stem, args)
     result = {"video": str(video), "folder": str(directory), "drs": "ERROR", "zoom": "ERROR"}
     bundle = directory / f"{stem}_bundle.json"
+    overlay = directory / f"{stem}_overlay.mp4"
     models = Path(args.model_dir)
     cal = Path(args.cal_model) if getattr(args, "cal_model", None) else models / "calibration.tflite"
     ball = Path(args.ball_model) if getattr(args, "ball_model", None) else models / "best.pt"
@@ -127,6 +128,9 @@ def assess(video, directory, args):
     except Exception as exc:
         # Isolate a faulty codec, model, or renderer from other files in a batch.
         result.update(reason=f"{type(exc).__name__} {exc}", advice=advice("error"))
+    finally:
+        if overlay.is_file():
+            result["overlay"] = str(overlay)
 
     zoom = ["--device", device, "--video", str(video), "--model-dir", str(models), "--pitch-length", str(args.pitch_length),
             "--output", str(directory / f"{stem}_zoom.mp4"),
@@ -247,6 +251,8 @@ def main(argv=None):
                   f"median error {result['median_rmse_px']:.2f} px")
         if result["zoom"] == "APPROXIMATE":
             print("Approximate zoom timing. Contact is unconfirmed.")
+        if "overlay" in result:
+            print(f"Overlay {result['overlay']}")
         for key in ("reason","advice","zoom_reason"):
             if key in result:
                 print(result[key])
