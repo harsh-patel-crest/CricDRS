@@ -139,3 +139,27 @@ class WideReplayTests(TestCase):
             save_wide_replay(extra,self.frames,self.cal,self.timing,".","test",self.track)
         self.assertIn("disk full",extra["reviews"]["wide"].pop("replay_error"))
         self.assertEqual(extra,before)
+
+    def test_source_aspect_and_framing_across_modes(self):
+        for w,h in [(640,360),(480,360),(360,360),(360,480),(360,640)]:
+            with self.subTest(width=w,height=h):
+                frame = np.full((h,w,3),45,np.uint8)
+                frame[:,:10] = (20,80,170)
+                frame[:,-10:] = (170,80,20)
+                self.frames = [frame]*30
+                self.cal["K"][:2,2] = (w/2,h/2)
+                for estimated in (True,False):
+                    extra = self.evidence(estimated=estimated)
+                    before = deepcopy(extra)
+                    shot = self.shot(extra)
+                    np.testing.assert_array_equal(shot.draw(0),frame)
+                    np.testing.assert_array_equal(shot.freeze,frame)
+                    for t in (2.7,4,5,8,10,11.9):
+                        self.assertEqual(shot.draw(t).shape,frame.shape)
+                    self.assertEqual(before,extra)
+                extra["reviews"]["wide"] = dict(status="unavailable",decision=None)
+                shot = self.shot(extra)
+                for t in (0,8):
+                    image = shot.draw(t)
+                    self.assertEqual(image.shape,frame.shape)
+                    np.testing.assert_array_equal(image[h//2],frame[h//2])

@@ -1,2 +1,12 @@
-downloads/
+# Virtual environment & Python cache
+.venv-api/
 __pycache__/
+
+# Data & media folders
+datasets/
+downloads/
+test-fulltrack-video-clips/
+
+# Individual files
+build_frontfoot_dataset.py
+caught_behind.html

@@ -34,7 +34,8 @@ class ReviewOptions(BaseModel):
 
     review: Literal["lbw", "wide", "bowled", "auto", "runout", "noball", "ball"] = "lbw"
     check: bool = Field(False, description="Run inference without rendering replay videos")
-    width: int = Field(720, ge=180, le=2160, multiple_of=18)
+    width: int = Field(720, ge=180, le=2160, multiple_of=18,
+                       description="Replay short edge in pixels. Zoom keeps the source resolution.")
     pitch_length: float = Field(DEFAULT_PITCH_LENGTH, gt=0, description="Pitch length in metres")
     lens: Literal["auto", "off"] = "auto"
     project_estimated: bool = True

@@ -1,6 +1,14 @@
 # CricDRS • merged development edition
 
-Use this folder as the single development tree. It combines Astra's camera, detection, fitting and portrait replay with selected Claude checks and visual cues. Both originals remain separate. This is a single-camera prototype for reviewing cricket deliveries. A plausible curve cannot establish a legal delivery, pad contact, bat order or shot intent.
+Use this folder as the single development tree. It combines Astra's camera, detection, fitting and replay with selected Claude checks and visual cues. Both originals remain separate. This is a single-camera prototype for reviewing cricket deliveries. A plausible curve cannot establish a legal delivery, pad contact, bat order or shot intent.
+
+Replay videos follow the decoded clip's aspect ratio, rounded to even pixel dimensions.
+For Wide, Fulltrack/LBW, estimated 3D, No Ball, Run Out and Ball Tracking, `--width`
+sets the short edge. At 720, a 16:9 clip exports at 1280 × 720, a 9:16 clip at
+720 × 1280 and a 4:3 clip at 960 × 720. Zoom retains the source resolution.
+Wide and Fulltrack start with the full frame. Close-ups still focus on the evidence.
+No Ball and Caught Behind place their synchronized views side by side in landscape
+and stack them in portrait. These layout choices affect rendering only.
 
 ## FastAPI server
 
@@ -273,7 +281,7 @@ python run_auto.py samples/wide-v1.mp4 --review wide --wide-profile t20i
 
 Video runs with `--review wide` or `--review auto` create a separate
 `<clip>_wide_replay.mp4` alongside the existing outputs. Use `--check` on the
-analysis commands to skip encoding. Each 12-second portrait replay starts with
+analysis commands to skip encoding. Each 12-second replay starts with
 the original footage. At the crossing it freezes the video and overlays the
 pitch, wickets, guides, ball and review cards in the LBW broadcast style. The
 camera zooms in, moves through the front and overhead views, measures the gap
@@ -433,6 +441,7 @@ Automatic review uses the existing pose model and ball detections. Look under `r
 
 - The detector considers competing orientations of the painted rectangles. Two distinct ends must be ordered correctly, with the farther end narrower. The expected positions of the popping creases follow from their known distance to each wicket, the pitch length and the perspective change in width. Both ends are fitted to a single camera and checked for reprojection error.
 - If paint is hard to see, the detector can try other image scales and line widths. It converts the measured pixel centres back to the source resolution before fitting the camera. It can still combine one visible wicket with crease measurements at the opposite end.
+- In landscape footage, if the standard and mixed fits fail, the camera solver can recover from both popping creases even when the umpire and score graphic hide the near wicket and bowling line. It requires four visible intersections with return creases, consistent line directions and at least three matching camera measurements. A single visible end or isolated frame is insufficient. Stump-only mode skips this fallback. Check the projected wickets in the alignment video before relying on the result.
 - For ambiguous pairs, agreement with at least two nearby independent observations can resolve the choice. Background motion transports the reference points. A tie stays unresolved. A missing frame supplies no new measured corners. The existing camera, temporal and trajectory checks still apply.
 - If the full track passes, zoom reuses the saved analysis. A supported estimated deflection can also aim an approximate zoom. Otherwise the zoom runner searches independently. If its normal approach checks fail but the batting end is locked, a wider region below the wicket is checked for a sustained sequence of compact moving objects followed by movement near the batter. This last method can trigger an approximate zoom only. Those points never enter the physics fit.
 
@@ -648,7 +657,7 @@ The helper reads the original video names in the two sample JSON files. The revi
 
 ## Reading the full DRS output
 
-- The replay is a silent H.264 MP4, 30 fps, 13 seconds. Choose a width divisible by 18, at least 180. The default is 1080.
+- The replay is a silent H.264 MP4, 30 fps, 13 seconds. Choose a short edge divisible by 18, at least 180. The default is 1080.
 - Red shows fitted flight, a white ring marks inferred impact, and gold shows extrapolation towards the wicket plane. Rotated virtual views use a diffuse background so the original batter does not appear displaced.
 - New runs withhold the LBW result when essential evidence is missing. The margins and covariance are experimental. Review every model call against the source footage.
 - In new bundles, `impact_source` is `reviewed_frame`, `trajectory_change` or `last_observation`. Only the first uses an external observation. Older bundles may include `predicted` or `pad_region`. Use `recovery.replay.freeze_frame` for the displayed frame. `post_bounce_tracked` concerns the observed flight, not the contact event.
@@ -658,4 +667,4 @@ The helper reads the original video names in the two sample JSON files. The revi
 
 ## Development map
 
-The runner connects metrology, perception, physics, and portrait rendering. Shared evidence checks are in drs_core/gating.py and physics_drs.tracking_issues. Source checks are in drs_core/bundle.py. Keep the renderer independent of detector imports. Run the test suite after edits and validate contact timing against labelled videos before treating the model call as a decision.
+The runner connects metrology, perception, physics, and replay rendering. Shared evidence checks are in drs_core/gating.py and physics_drs.tracking_issues. Source checks are in drs_core/bundle.py. Keep the renderer independent of detector imports. Run the test suite after edits and validate contact timing against labelled videos before treating the model call as a decision.

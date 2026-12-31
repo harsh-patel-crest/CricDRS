@@ -1,5 +1,6 @@
 """Recover individual intersections from pieces of painted lines in a bowler view."""
 from dataclasses import dataclass
+from itertools import product
 
 import cv2
 import numpy as np
@@ -52,13 +53,76 @@ def _transverse(ridge, line, expected, direction):
     return Intersection(np.array([x, y]), float(tilts[b]), float(score[a, b]), float(gap), float(slope))
 
 
-def partial_corners(frame):
-    """Return {12..19: intersection}. Reject ambiguous side/end assignments."""
-    h, w = frame.shape[:2]
+def _ridges(frame):
+    h = frame.shape[0]
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY).astype(np.float32)
     d = max(3, round(h*.0035))
     ridge = np.clip(gray - .5*(np.roll(gray, d, 0) + np.roll(gray, -d, 0)), 0, 22)
     ridge[:d] = ridge[-d:] = 0
+    return ridge
+
+
+def popping_corners(frame):
+    """Look for two complete popping creases when the bowling lines are obscured.
+
+    In a long-lens shot both returns can fall within the centre third of
+    the image. Assign ends jointly using their span, convergence and paint
+    direction. Never use a painted tip as an intersection on its own.
+    """
+    h,w = frame.shape[:2]
+    ridge = _ridges(frame)
+    pairs = {True: [], False: []}
+    lines = _returns(frame)
+    crossings = {}
+    def intersection(line, edge, direction):
+        key = (line,edge,direction)
+        if key not in crossings:
+            crossings[key] = _transverse(ridge,line,line[edge],direction)
+        return crossings[key]
+
+    for left,right in product([l for l in lines if l[0]<0], [l for l in lines if l[0]>0]):
+        a,b = left[0],right[0]
+        lengths = [line[3]-line[2] for line in (left,right)]
+        if min(lengths) < .65*max(lengths):
+            continue
+        for far in (True,False):
+            edge = 3 if far else 2
+            y,z = left[edge],right[edge]
+            x = a*y+left[1]
+            u = b*z+right[1]
+            span = u-x
+            if not (.14*w < span < .85*w and x < w/2 < u and
+                    abs(y-z) < .035*span and .035*span < min(lengths) and
+                    max(lengths) < .28*span):
+                continue
+            p = intersection(left,edge,1)
+            q = intersection(right,edge,-1)
+            if p is None or q is None:
+                continue
+            slope = (q.xy[1]-p.xy[1])/(q.xy[0]-p.xy[0])
+            if max(abs(p.slope-slope),abs(q.slope-slope)) > .045:
+                continue
+            pairs[far].append((p,q))
+    candidates = []
+    for far in pairs[True]:
+        for near in pairs[False]:
+            gap = np.mean([n.xy[1]-f.xy[1] for n,f in zip(near,far)])
+            if gap < .13*h:
+                continue
+            ratio = (near[1].xy[0]-near[0].xy[0])/(far[1].xy[0]-far[0].xy[0])
+            if not 1.06 < ratio < 1.8:
+                continue
+            # Both pieces of each return should point along the same pitch edge.
+            if all(max(abs(r.return_slope-(n.xy[0]-f.xy[0])/gap) for r in (f,n)) < .20
+                   for f,n in zip(far,near)):
+                candidates.append(dict(zip((12,13,16,17),far+near)))
+    return candidates[0] if len(candidates)==1 else {}
+
+
+def partial_corners(frame):
+    """Return {12..19: intersection}. Reject ambiguous side/end assignments."""
+    h, w = frame.shape[:2]
+    ridge = _ridges(frame)
     candidates = {}
     for line in _returns(frame):
         slope, intercept, top, bottom = line

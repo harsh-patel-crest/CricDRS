@@ -47,6 +47,7 @@ class NoBallTests(unittest.TestCase):
             self.assertEqual(bounds,(15,20,w-15,h-20))
             for phase in ("APPROACH","STEP THROUGH","LANDING"):
                 image = panel(frame,review,phase,10,360,bounds)
+                self.assertEqual(image.shape,(360,630,3) if w>h else (630,360,3))
                 for edge in (image[0],image[-1],image[:,0],image[:,-1],image[180]):
                     self.assertTrue(np.all(edge == (65,135,82)))
 
@@ -60,7 +61,7 @@ class NoBallTests(unittest.TestCase):
                     self.assertEqual(review["direction"],direction)
                     self.assertEqual(review["decision"],call,review)
                     self.assertEqual(exit_code(dict(reviews={"noball":review})),0 if call else 2)
-                    self.assertEqual(panel(frames[3],review,"LANDING",3,360).shape,(360,640,3))
+                    self.assertEqual(panel(frames[3],review,"LANDING",3,360).shape,(360,412,3))
 
     def test_conflicting_or_uncertain_observations(self):
         over, fair = dict(range_px=[-12,-1]), dict(range_px=[3,6])

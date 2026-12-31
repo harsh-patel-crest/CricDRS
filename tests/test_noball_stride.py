@@ -70,7 +70,8 @@ class StrideTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             replay = render(frames,list(rows),review,Path(tmp),"stride",360)
             self.assertEqual(replay["kind"],"stride")
-            self.assertIsNotNone(cv.imread(replay["freeze"]))
+            self.assertEqual((replay["width"],replay["height"]),(450,360))
+            self.assertEqual(cv.imread(replay["freeze"]).shape,(360,450,3))
         self.assertIsNone(review["frame"])
         self.assertIsNone(review["decision"])
         self.assertNotIn("landing_window",review)

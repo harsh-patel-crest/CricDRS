@@ -16,7 +16,7 @@ def main():
     parser.add_argument("--video", type=Path, required=True)
     parser.add_argument("--bundle", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--width", type=int, default=1080)
+    parser.add_argument("--width", type=int, default=1080, help="Short edge of the replay in pixels")
     parser.add_argument("--allow-estimated", action="store_true",
                         help="Permit a separate 3D review with no verdict")
     args = parser.parse_args()

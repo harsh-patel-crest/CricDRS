@@ -11,7 +11,7 @@ from imageio_ffmpeg import get_ffmpeg_exe
 from .inference import InferenceDevice
 from .perception import TwoPassBallPerception
 from .physics_drs import _extract_candidate_chains
-from .runout_replay import replay_size
+from .replay_layout import replay_size
 from .zoom_detector import read_frames
 
 

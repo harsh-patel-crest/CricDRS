@@ -113,7 +113,7 @@ def main(argv=None):
     parser.add_argument("--out-dir", type=Path, default=Path("output"))
     parser.add_argument("--wide-pose-model", type=Path, help="Optional local YOLO pose checkpoint")
     parser.add_argument("--no-wide-replay", action="store_true", help="Skip the separate Wide MP4")
-    parser.add_argument("--width", type=int, default=720, help="Width of the portrait Wide replay")
+    parser.add_argument("--width", type=int, default=720, help="Short edge of the Wide replay in pixels")
     parser.add_argument("--batter-hand", choices=("RHB", "LHB"))
     parser.add_argument("--delivery", choices=("legal", "no-ball", "unknown"), default="unknown")
     parser.add_argument("--first-contact", choices=("bat", "pad", "simultaneous", "none", "unknown"),

@@ -1,4 +1,4 @@
-"""Run one silent, keeper-only review without changing the shared CLI or API."""
+"""Run one silent caught-behind review with a bat close-up and keeper view."""
 import argparse
 import json
 from pathlib import Path
@@ -30,6 +30,8 @@ def main():
     print(result["decision"], *result["reasons"], sep="\n")
     if result["status"] == "unavailable":
         return 2
+    change = result["visual_edge"]["deflection"]
+    print("Visual deflection", change["status"], change["reason"])
     if not args.check:
         from drs_core.caught_replay import render
         render(args.video, result, folder)
