@@ -154,6 +154,40 @@ def merge_hits(points, diameter):
     return result[:12]
 
 
+def bridge_departure(frames, cal, timing, measured, paths, diameters, report):
+    """Recover compact changes between two detectors on a common post-bounce arc."""
+    from .flight_recovery import bridge_pixels
+    from .physics_drs import MAX_OBSERVATION_GAP
+
+    anchors = {}
+    for i, row in measured.items():
+        valid = np.flatnonzero(np.isfinite(paths[:, i]).all(axis=1))
+        for p in row:
+            if p["source"] not in DETECTOR_SOURCES:
+                continue
+            error = np.linalg.norm(paths[valid, i]-[p["u"],p["v"]],axis=1)
+            matches = valid[error <= max(4., diameters[i])]
+            if len(matches):
+                anchors.setdefault(i, []).append((p, matches))
+    ids = sorted(anchors)
+    for a, b in zip(ids, ids[1:]):
+        if b-a not in (2,3) or timing["t_true"][b]-timing["t_true"][a] > MAX_OBSERVATION_GAP:
+            continue
+        pairs = [(p,q) for p, left in anchors[a] for q, right in anchors[b]
+                 if np.intersect1d(left, right).size]
+        if len(pairs) != 1:
+            continue
+        left, right = pairs[0]
+        # Native pixels only. The flow check must succeed in both directions.
+        for hit in bridge_pixels(frames, cal, timing, None, left, right, diameters[a], {}):
+            i = hit["frame"]
+            if i not in diameters:
+                continue
+            point = dict(hit, source="recovery_bracketed_motion")
+            measured[i] = merge_hits([point, *measured[i]], diameters[i])
+            report.setdefault("post_flow_frames", []).append(int(i))
+
+
 def collect_recovery(frames, cal, timing, pre, candidates, perc, solver, mode, report):
     velocities, paths, diameters = flights(pre,cal,timing,solver,mode=="aggressive")
     scales = [1,2,3,4]
@@ -190,6 +224,7 @@ def collect_recovery(frames, cal, timing, pre, candidates, perc, solver, mode, r
         report["search"].append(dict(frame=i,rect=list(rect),scales=used,
             candidates=[{k:p[k] for k in ("source","u","v","conf","scale","other_scales") if k in p}
                         for p in measured[i]]))
+    bridge_departure(frames,cal,timing,measured,paths,diameters,report)
     return measured,velocities,paths,diameters
 
 

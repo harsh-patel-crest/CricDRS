@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from threading import Event
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import cv2
@@ -72,6 +72,28 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.client.get("/jobs/bad-id").status_code, 422)
         with TestClient(api.create_app(output_dir=self.output)) as restarted:
             self.assertEqual(restarted.get(job["status_url"]).json(), job)
+
+    def test_ball_tracking_requires_only_ball_weights(self):
+        self.assertEqual(self.submit(review="ball").status_code, 503)
+        (self.models/"best.pt").touch()
+        self.assertEqual(self.submit().status_code, 503)
+        self.assertEqual(self.submit(review="ball", shot="played").status_code, 422)
+        with patch("drs_core.perception.YoloDetector") as model:
+            model.return_value.predict.return_value = [Mock(boxes=None)]
+            job = self.finish(self.submit(review="ball", check=True))
+        self.assertEqual(job["status"], "completed")
+        self.assertEqual(job["result"]["reviews"]["ball"]["status"], "unavailable")
+        self.assertEqual(list(job["artifacts"]), ["delivery_ball_bundle.json"])
+
+    def test_front_foot_automatic_and_pose_only(self):
+        self.assertEqual(self.submit(review="noball").status_code,503)
+        (self.models/"yolov8n-pose.pt").touch()
+        for facts in [dict(crease_point=[9,12]),dict(delivery="no-ball"),dict(break_frame=3)]:
+            self.assertEqual(self.submit(review="noball",**facts).status_code,422)
+        job = self.finish(self.submit(review="noball",check=True))
+        self.assertEqual(job["status"],"completed")
+        self.assertEqual(list(job["artifacts"]),["delivery_noball_bundle.json"])
+        self.assertIsNone(job["result"]["reviews"]["noball"]["decision"])
 
     def test_invalid_uploads_and_facts(self):
         for params in [dict(width=721), dict(break_frame=1), dict(contact_frame=0),

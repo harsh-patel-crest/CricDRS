@@ -194,7 +194,7 @@ def departures(frames, cal, timing, first, perc, incoming, size, report):
     beam = [(0., [], initial, origin, last)]
     completed = []
     misses = 0
-    for i in range(last+1, len(frames)):
+    for i in range(last+1, min(len(frames), timing.get("delivery_end", len(frames)-1)+1)):
         if not continuous(cal, last, i) or times[i]-times[last] > .45:
             break
         if timing["is_dup"][i]:
@@ -272,7 +272,12 @@ def recover_flight(frames, cal, timing, first, perc, solver, report, allow_estim
         return None, None
     length = solver.pitch_length_m
     review = None
-    for score, path, size in incoming_paths(first, cal, timing)[:4]:
+    from .delivery_window import same_approach
+    paths = incoming_paths(first, cal, timing)
+    eligible = [entry for entry in paths if same_approach(entry[1], timing["t_true"], report)]
+    if len(eligible) < len(paths):
+        report["disjoint_paths_rejected"] = len(paths)-len(eligible)
+    for score, path, size in eligible[:4]:
         lead = _fill_incoming(frames, cal, timing, perc, path, size, report)
         branches = departures(frames, cal, timing, first, perc, lead, size, report)
         for run in branches[:4]:

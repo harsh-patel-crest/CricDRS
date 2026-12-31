@@ -174,6 +174,12 @@ class WideReplay:
             name = "Leg marker" if protected else ("Off guide" if self.sign and not leg else "Guide")
             self.guides[direction] = (direction*(protected or r["guide_m"]),name)
         self.line, self.line_name = self.guides[1 if self.x > 0 else -1]
+        self.fixed_line = self.line
+        self.fixed_gap = abs(self.x)-abs(self.line)-BALL_RADIUS_M
+        self.adjusted = r["effective_guide_m"] > abs(self.line)+1e-6 and r["side"] != "unknown"
+        if self.adjusted:
+            self.line = np.sign(self.line)*r["effective_guide_m"]
+            self.line_name = "Adjusted"
         self.height = r.get("type") == "height"
         self.head = r.get("height",{}).get("head_m")
         self.shoulder = r.get("height",{}).get("shoulder_m")
@@ -213,7 +219,8 @@ class WideReplay:
         hand = " / "+self.hand+(" est." if self.r.get("hand_source")=="estimated" else "") if self.hand else ""
         return [_card("FROM MIDDLE",cm(abs(self.x),self.dx),self.w,color),
                 _card("BALL HEIGHT",cm(self.z,self.dz),self.w,color),
-                _card("EDGE GAP",cm(self.clearance,self.edge_margin,True),self.w,color),
+                _card("ADJUSTED GAP" if self.adjusted and not self.height else "EDGE GAP",
+                      cm(self.clearance,self.edge_margin,True),self.w,color),
                 _card(side.upper()+hand,self.status.title(),self.w,status)]
 
     def _observations(self):
@@ -263,9 +270,10 @@ class WideReplay:
             target_z = (self.z+(self.head or self.z))*.5
             scale = min(490, 310/(abs(self.clearance)+.35))
         else:
-            middle = (self.line+self.x)*.5*zoom
+            lo,hi = min(self.line,self.fixed_line,self.x),max(self.line,self.fixed_line,self.x)
+            middle = (lo+hi)*.5*zoom
             target_z = 0
-            scale = min(550, 535/(abs(self.x-self.line)+self.dx+.32))
+            scale = min(550, 535/(hi-lo+self.dx+.32))
         centre_y = (1-zoom)*840 + zoom*760
         return CreaseCamera(np.pi*.5*a, (middle,self.depth,target_z*zoom),
                             self.s*((1-zoom)*self.px+zoom*scale),
@@ -366,8 +374,8 @@ class WideReplay:
                 self._line(img,p,q,color,2.8,True)
         for x,_ in self.guides.values():
             line(x,GOLD,1.50)
-        if self.r["side"]=="off" and self.r["effective_guide_m"]>self.r["guide_m"]+.01:
-            line(np.sign(self.x)*self.r["effective_guide_m"],BLUE,1.3)
+        if self.adjusted:
+            line(self.line,BLUE,1.3)
         if self.height:
             for z in (self.head,self.shoulder):
                 if z is not None:
@@ -453,13 +461,21 @@ class WideReplay:
                             self._badge(img,f"{name} {z*100:.0f} cm",560,y,GOLD,16,205)
             if sec>=9.85:
                 self._measure(img,cam)
-                label = ("Bottom of ball to upright head" if self.height else
-                         f"Near edge to {self.line_name.lower()}   /   {100*abs(self.line):g} cm")
-                self._badge(img,label,360,913,WHITE,22)
+                if self.adjusted and not self.height:
+                    self._badge(img,f"Fixed  {abs(self.fixed_line)*100:.1f} cm    /    gap {100*self.fixed_gap:+.1f} cm",
+                                360,913,GOLD,21)
+                    self._badge(img,f"Adjusted  {abs(self.line)*100:.1f} cm    /    gap {100*self.clearance:+.1f} cm",
+                                360,978,BLUE,21)
+                else:
+                    label = ("Bottom of ball to upright head" if self.height else
+                             f"Near edge to {self.line_name.lower()}   /   {100*abs(self.line):g} cm")
+                    self._badge(img,label,360,913,WHITE,22)
             title = "FRONT VIEW" if sec<7.07 else "TOP VIEW" if sec<9.45 else "CLEARANCE"
             self._badge(img,title+"   /   POPPING CREASE",360,1100,WHITE,20)
         basis = "ESTIMATED CROSSING" if self.provisional else "TRACKED CROSSING"
-        if self.r["side"]=="leg" and self.spans[0][0] is None:
+        if self.r.get("full_toss"):
+            basis = "POSSIBLE FULL TOSS   /   VERIFY WAIST HEIGHT"
+        elif self.r["side"]=="leg" and self.spans[0][0] is None:
             basis += "   /   RELEASE STANCE UNKNOWN"
         elif self.provisional:
             basis += "   /   VERIFY CONTACT AND LEGALITY"
@@ -501,7 +517,21 @@ class WideReplay:
             return self._live(sec)
         if sec<1.85:
             idx = max(0,round(self.idx-(1.85-sec)*self.fps))
-            return self._source(idx,0)
+            img = self._source(idx,0)
+            history = self.r.get("guide_history", ())
+            if history and self.r["side"]=="off" and self.cal["valid_pose"][idx]:
+                # Use only measurements available at this exposure, never the final shift.
+                current = max([abs(self.fixed_line)] + [g for i,g in history if i <= idx])
+                affine = self._affine(0)
+                for x,color in ((self.fixed_line,GOLD),(np.sign(self.fixed_line)*current,BLUE)):
+                    if color == BLUE and current <= abs(self.fixed_line)+1e-6:
+                        continue
+                    uv = _project(self.cal,idx,[(x,self.depth,0.),(x,self.depth,1.65)])
+                    a,b = uv @ affine[:,:2].T + affine[:,2]
+                    self._line(img,a,b,color,2,True)
+                self._badge(img,f"Fixed {100*abs(self.fixed_line):.1f} cm   /   Reach {100*current:.1f} cm",
+                            360,1170,WHITE,21)
+            return img
         if sec<=11.1:
             return self._scene(sec)
         # Finish on the registered freeze as in the LBW replay.

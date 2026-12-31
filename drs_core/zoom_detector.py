@@ -91,10 +91,13 @@ def read_frames(video):
         cap.release()
 
 
-def follow_wicket(video, count, width, height, calibration, landmarks="auto", pitch_length=DEFAULT_PITCH_LENGTH):
+def follow_wicket(video, count, width, height, calibration, landmarks="auto", pitch_length=DEFAULT_PITCH_LENGTH,
+                  batter_region=None):
     """Lock onto the far wicket before the swing, then transport it with background flow."""
     sample_ids = set(np.linspace(0, (count-1)*.58, min(count, 5)).round().astype(int))
     model = StumpMetrology(str(calibration)) if calibration else None
+    if model:
+        model.batter_region = batter_region
     small, anchors = [], []
     scale = min(1., 640 / max(width, height))
     for i, frame in enumerate(read_frames(video)):
@@ -352,7 +355,7 @@ def elevated_approach(rows, fps, count):
 
 def detect(video, count, width, height, fps, calibration, ball, pose,
            force=False, manual=None, center=None, landmarks="auto", pitch_length=DEFAULT_PITCH_LENGTH,
-           device="auto"):
+           device="auto", delivery_window=None, batter_region=None):
     if manual is not None and center is not None:
         return Target(manual, np.tile(center, (count, 1)), "manual time and centre")
     if manual is None and not force and not (calibration and ball):
@@ -360,7 +363,8 @@ def detect(video, count, width, height, fps, calibration, ball, pose,
                          "Use --model-dir or supply --impact-frame.")
     needs_model = (manual is None and not force) or (center is None and pose)
     runtime = InferenceDevice(device) if needs_model else None
-    bases, sizes, locked = follow_wicket(video, count, width, height, calibration, landmarks, pitch_length)
+    bases, sizes, locked = follow_wicket(video, count, width, height, calibration, landmarks, pitch_length,
+                                         batter_region)
     partial = False
     if center is not None and not locked:
         bases[:] = np.array(center) + [0., np.median(sizes)]
@@ -377,13 +381,24 @@ def detect(video, count, width, height, fps, calibration, ball, pose,
             impact = int(np.argmax(activity)) if activity.max() > .008 else count//2
             method = "forced, estimated from motion" if activity.max() > .008 else "forced, midpoint"
         else:
+            if delivery_window:
+                lo, hi = delivery_window["start"], delivery_window["end"]
+                rows = [row for row in rows if lo <= row[0] <= hi]
+                motion[:lo] = motion[hi+1:] = 0
             result = approach(rows, motion, fps)
             if result is None and locked:
                 result = elevated_approach(rows,fps,count)
             if result is None and locked:
                 rows = pitch_blobs(read_frames(video),bases,sizes)
+                if delivery_window:
+                    rows = [row for row in rows if lo <= row[0] <= hi]
                 result = swing_window(rows,motion,fps)
                 partial = result is not None
+            if delivery_window and (result is None or not delivery_window["zoom_start"] <= result[0] <= hi):
+                if "activity_frame" not in delivery_window:
+                    raise ValueError("No supported zoom time within the incoming delivery")
+                result = delivery_window["activity_frame"], "batting activity after tracked approach"
+                partial = True
             if result is None:
                 raise ValueError("No reliable incoming ball track. Try --force-zoom or --impact-frame.")
             impact, method = result

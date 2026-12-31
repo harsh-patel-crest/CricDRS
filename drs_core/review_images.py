@@ -37,7 +37,7 @@ def _wide(frames, cal, evidence, review):
         return pts
     mid = max(1., z/2, (head or 0)/2)
     centre, left, right, marker = pixels([(0,y,mid),(-1.7,y,mid),(1.7,y,mid),(x,y,z)])
-    width = max(1, np.linalg.norm(right-left), 2.4*abs(marker[0]-centre[0]),
+    width = max(1, np.linalg.norm(right-left)*max(1.,review["effective_guide_m"]/1.42), 2.4*abs(marker[0]-centre[0]),
                 3.35*abs(marker[1]-centre[1]), mid*1.05*np.linalg.norm(right-left))
     image = _crop(frames[i], centre, width, (960,660))
     def local(p):
@@ -56,9 +56,15 @@ def _wide(frames, cal, evidence, review):
             draw((line,y,0),(line,y,1.95),(70,209,255),
                  "LEG  0.305m" if leg else f"REF  {guide:.2f}m")
     adjusted = review["effective_guide_m"]
-    if review["side"] == "off" and guide + .10 < adjusted < 2.0:
-        reach = -sign*adjusted
-        draw((reach,y,0),(reach,y,1.65),(255,183,94),"Reach est.")
+    fixed = review.get("fixed_guide_m", guide)
+    if review["side"] != "unknown" and adjusted > fixed+1e-6:
+        reach = np.sign(x)*adjusted
+        draw((reach,y,0),(reach,y,1.55),(255,183,94),f"ADJ {adjusted:.2f}m")
+        cv2.rectangle(image,(0,606),(960,660),(31,25,17),-1)
+        for start,label,value,key,color in ((20,"Fixed",fixed,"fixed_gap_m",(70,209,255)),
+                                             (490,"Adjusted",adjusted,"adjusted_gap_m",(255,183,94))):
+            _caption(image,f"{label} {100*value:.1f} cm   /   gap {100*review[key]:+.1f} cm",
+                     (start,640),.62,color)
     if head:
         draw((-1.4,y,head),(1.4,y,head),(245,200,80),f"HEAD  {head:.2f}m")
     for name, label, color, level in (("release_legs_m","Release",(244,181,96),.115),
@@ -73,7 +79,7 @@ def _wide(frames, cal, evidence, review):
     if recovery:
         marker = np.array(recovery["pixel"])
     cv2.circle(image,local(marker),17,(163,255,64),2,cv2.LINE_AA)
-    basis = "Image estimate" if recovery else "Tracked"
+    basis = "Possible full toss" if review.get("full_toss") else "Image estimate" if recovery else "Tracked"
     note = (f"F{i}   |   {basis}   |   X {x:+.2f} m   |   Height {z:.2f} m   |   "
             f"{review.get('type',review['side']).upper()}   |   {review['profile'].upper()}")
     return image, note
@@ -101,7 +107,13 @@ def save_review_images(extra, frames, cal, directory, prefix):
         if "frame" not in review:
             continue
         render = _wide if name == "wide" else _bowled
-        image, note = render(frames, cal, extra["delivery_evidence"], review)
+        try:
+            image, note = render(frames, cal, extra["delivery_evidence"], review)
+        except (KeyError, IndexError, TypeError, ValueError, cv2.error, ArithmeticError) as exc:
+            if name != "wide":
+                raise
+            review["image_error"] = str(exc)
+            continue
         card = cv2.copyMakeBorder(image, 70, 54, 0, 0, cv2.BORDER_CONSTANT, value=(31, 25, 17))
         _caption(card, f"CRICDRS   /   {name.upper()}", (20, 44), .85)
         _caption(card, review["decision"] or review["status"].upper(), (680, 44), .85, (70, 209, 255))

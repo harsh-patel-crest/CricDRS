@@ -91,6 +91,20 @@ def retry_joint(frames, cal, timing, pre, candidates, perc, solver, pad, mode, r
 
 def analyze(args, met, frames, cal, fps, timing, perc, solver, first, window, report):
     from .flight_recovery import recover_flight
+    from .delivery_window import locate, off_lane
+
+    # Keep the original mapping for downstream contact/deflection and Wide
+    # reviews. Only the delivery fit and its retries use this restricted copy.
+    if (window is None and getattr(args, "contact_frame", None) is None
+            and report.get("camera_profile") == "close"):
+        bound = locate(frames, cal, timing, first)
+        if bound:
+            report["delivery_window"] = bound
+            # Keep earlier observations. An apparently strong late descent
+            # can itself be a shot returning off the net.
+            window = 0, bound["end"]
+            first = {i: row for i, row in first.items() if i <= bound["end"]}
+            timing = dict(timing, delivery_end=bound["end"])
 
     try:
         fit, pad = _standard_analysis(args, met, frames, cal, fps, timing, perc, solver,
@@ -113,6 +127,10 @@ def analyze(args, met, frames, cal, fps, timing, perc, solver, first, window, re
         report["estimate"] = review
         report["image_turn_frame"] = review["image_turn_frame"]
     if args.allow_estimated and "estimate" in report:
+        if report.get("camera_profile") == "close" and off_lane(report["estimate"]["points"], cal):
+            report.pop("estimate")
+            report["failure"] = "Estimated track stays outside the active batting lane"
+            raise TrackingUnavailable(report["failure"])
         return None, None
     raise TrackingUnavailable(report["failure"])
 
@@ -137,6 +155,8 @@ def _standard_analysis(args, met, frames, cal, fps, timing, perc, solver, first,
         return solver.fit_pre_bounce_ransac(first,cal,timing)
 
     def repair(lo, hi):
+        if window is not None:
+            lo, hi = max(lo, window[0]), min(hi, window[1])
         return repair_poses(met, frames, cal, fps, lo, hi, args.cal_fallback, report)
 
     try:
@@ -168,6 +188,22 @@ def _standard_analysis(args, met, frames, cal, fps, timing, perc, solver, first,
     report["stage"] = "post-bounce flight"
     bounce = pre["t_bounce_abs"]
     report["initial_bounce_frame"] = int(np.argmin(abs(times-bounce)))
+    if len(pre["pre_inliers"]) >= 5 and report.get("camera_profile") == "close":
+        report["incoming_span"] = [int(pre["pre_inliers"][0]["frame"]),
+                                   int(pre["pre_inliers"][-1]["frame"])]
+        bound = report.get("delivery_window")
+        if bound and times[bound["approach_start"]] > bounce+.15:
+            report["conflicting_approach"] = report.pop("delivery_window")
+            timing.pop("delivery_end", None)
+        if "delivery_window" not in report and times[0] <= bounce <= times[-1]:
+            # A measured descent alone can veto an unrelated zoom. It
+            # cannot supply a swing frame when the zoom detector has none.
+            report["zoom_window"] = dict(
+                start=int(np.searchsorted(times, times[report["incoming_span"][0]]-.2)),
+                zoom_start=int(np.searchsorted(times, bounce-.12)),
+                end=int(np.searchsorted(times, bounce+.55, side="right")-1))
+    if "delivery_end" in timing and bounce > times[timing["delivery_end"]]:
+        raise TrackingUnavailable("Fitted bounce occurs after the delivery window")
     print(f"[Pre-Bounce] f0={pre['f0']} | {len(pre['pre_inliers'])} inliers | "
           f"RMSE={pre['rmse_px']:.2f}px | bounce Y={pre['r_bounce'][1]:.2f}m")
     candidates = perc.harvest_pass2_postbounce_cone(frames, cal, fps, pre, first, timing=timing)
@@ -239,6 +275,8 @@ def image_estimate(pre, cal, timing, solver, report):
         # Only project a short, unobstructed segment after a well-supported descent.
         v1 = np.array([v[0]*.90, v[1]*.86, max(1., -v[2]*.56)])
         ids = np.flatnonzero((times > tb+.005) & (times <= tb+.25) & ~timing["is_dup"])
+        if "delivery_end" in timing:
+            ids = ids[ids <= timing["delivery_end"]]
         xyz = integrate_rk4_drag(rb, v1, times[ids]-tb, k_d=solver.k_d)[0]
         for i, pos in zip(ids, xyz):
             if pos[1] >= solver.pitch_length_m-.65 or pos[2] < BALL_RADIUS_M:

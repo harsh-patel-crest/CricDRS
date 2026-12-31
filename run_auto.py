@@ -36,6 +36,12 @@ def advice(stage):
 
 def assess(video, directory, args):
     stem = video.stem
+    if getattr(args, "review_mode", "lbw") == "ball":
+        from drs_core.ball_tracking import review_clip
+        return review_clip(video, directory, stem, args)
+    if getattr(args, "review_mode", "lbw") == "noball":
+        from drs_core.noball import review_clip
+        return review_clip(video, directory, stem, args)
     if getattr(args, "review_mode", "lbw") == "runout":
         from drs_core.runout import review_clip
         return review_clip(video, directory, stem, args)
@@ -105,7 +111,8 @@ def assess(video, directory, args):
         result.update(drs=data["tracking_result"], stage=info["stage"])
         for key in ("calibration_quality","total_frames","duplicates","effective_fps","width","height","valid_frames",
                     "camera_profile","median_rmse_px","candidate_frames","initial_bounce_frame",
-                    "cadence","bounce_trials"):
+                    "cadence","bounce_trials","time_source","batter_region","delivery_window",
+                    "incoming_span","disjoint_paths_rejected","zoom_window"):
             if key in info:
                 result[key] = info[key]
         if data.get("drs"):
@@ -150,14 +157,18 @@ def assess(video, directory, args):
             zoom += ["--impact-frame", str(end["frame"]), "--center", str(x), str(y)]
             image_only = True
             result.update(image_turn_frame=path["image_turn_frame"], detector_gap=path["detector_gap"])
-    elif result["drs"] == "ESTIMATED" and wide.get("status") == "candidate" and wide.get("image_track"):
+    elif (result["drs"] == "ESTIMATED" and wide.get("image_track") and not wide.get("full_toss")
+          and (wide.get("status") == "candidate" or wide.get("zoom_crossing"))):
         w,h = info["width"],info["height"]
         x,y = source_pixels(wide["image_track"]["pixel"], info.get("lens"), w, h)
         if 0 <= x < w and 0 <= y < h:
             zoom += ["--impact-frame", str(wide["frame"]), "--center", str(x), str(y)]
             image_only = wide_zoom = True
     try:
-        target = run_zoom.run(run_zoom.parser().parse_args(zoom), check=args.check)
+        options = run_zoom.parser().parse_args(zoom)
+        options.delivery_window = result.get("delivery_window") or result.get("zoom_window")
+        options.batter_region = result.get("batter_region") if not result.get("lens") else None
+        target = run_zoom.run(options, check=args.check)
         zoom_status = "APPROXIMATE" if image_only or target.partial_approach else "READY"
         method = target.method
         if wide_zoom:
@@ -187,7 +198,7 @@ def main(argv=None):
     add_device_argument(parser)
     parser.add_argument("--project-estimated", action=argparse.BooleanOptionalAction, default=True,
                         help="Draw supported illustrative projections on short 3D tracks")
-    parser.add_argument("--width", type=int, default=720, help="Short edge in pixels (height for Run Out)")
+    parser.add_argument("--width", type=int, default=720, help="Short edge in pixels")
     args = parser.parse_args(argv)
     validate_delivery_args(parser, args)
     if args.capture_fps is not None and not 0 < args.capture_fps < float("inf"):
@@ -195,7 +206,10 @@ def main(argv=None):
     if not 0 < args.pitch_length < float("inf") or args.width < 180 or args.width % 18:
         parser.error("Use a positive pitch length and a width divisible by 18 of at least 180.")
     clips = inputs(args.source.resolve())
-    if len(clips)>1 and (args.break_frame is not None or args.wide_passed or args.wide_body_contact or args.release_legs_m
+    if len(clips)>1 and (args.break_frame is not None or args.wicket_box or args.crease_point
+                         or args.wide_match is not None or args.wide_guard_m is not None
+                         or args.wide_start_frame is not None or args.waist_height_m is not None
+                         or args.wide_passed or args.wide_body_contact or args.release_legs_m
                          or args.crossing_legs_m or args.wide_release_frame is not None
                          or args.short_balls_before is not None or args.batter_height_m or args.shoulder_height_m
                          or args.wide_reach != "unknown" or args.wicket_event != "unknown"
@@ -217,7 +231,7 @@ def main(argv=None):
         report.write_text(json.dumps(dict(check_only=args.check, batter_hand=args.batter_hand,
                                           pitch_length_m=args.pitch_length, clips=results),
                                      indent=2,allow_nan=False), encoding="utf8")
-        if args.review_mode == "runout":
+        if args.review_mode in ("runout", "noball", "ball"):
             continue
         print(f"[Result] {video.name} | DRS {result['drs']} | Zoom {result['zoom']}",flush=True)
         if "lbw" in result:
@@ -231,8 +245,13 @@ def main(argv=None):
             if key in result:
                 print(result[key])
     print(f"\nReport saved in {report}")
-    if args.review_mode == "runout":
-        from drs_core.runout import exit_code
+    if args.review_mode in ("runout", "noball", "ball"):
+        if args.review_mode == "ball":
+            from drs_core.ball_tracking import exit_code
+        elif args.review_mode == "noball":
+            from drs_core.noball import exit_code
+        else:
+            from drs_core.runout import exit_code
         codes = [exit_code(result) for result in results]
         return 1 if 1 in codes else max(codes)
     if any("ERROR" in (r["drs"],r["zoom"]) for r in results):

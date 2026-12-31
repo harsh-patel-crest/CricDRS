@@ -39,7 +39,7 @@ def main(argv=None):
     ap.add_argument("--frame-stride", type=int, default=1, help="Pass 1 frame stride (e.g. 2 for 60fps clips)")
     ap.add_argument("--frame-range", default=None, help="Optional Pass 1 frame range 'start:end'")
     ap.add_argument("--out-dir", default="output", help="Output directory")
-    ap.add_argument("--width", type=int, default=1080, help="Short edge in pixels (height for Run Out)")
+    ap.add_argument("--width", type=int, default=1080, help="Short edge in pixels")
     ap.add_argument("--pose-model", help="Optional YOLO pose checkpoint for pad localization")
     ap.add_argument("--extras", action="store_true", help="Also save diagnostics PNG and Three.js replay")
     ap.add_argument("--prefix", help="Output filename prefix (defaults to input stem)")
@@ -89,6 +89,12 @@ def main(argv=None):
 
     t0 = time.time()
     os.makedirs(args.out_dir, exist_ok=True)
+    if args.review_mode == "ball":
+        from drs_core.ball_tracking import review_clip, exit_code
+        return exit_code(review_clip(Path(args.video), Path(args.out_dir), args.prefix, args))
+    if args.review_mode == "noball":
+        from drs_core.noball import review_clip, exit_code
+        return exit_code(review_clip(Path(args.video), Path(args.out_dir), args.prefix, args))
     if args.review_mode == "runout":
         from drs_core.runout import review_clip, exit_code
         return exit_code(review_clip(Path(args.video), Path(args.out_dir), args.prefix, args))
@@ -103,6 +109,9 @@ def main(argv=None):
         if not args.check and "wide" in extra.get("reviews", {}) and hasattr(args, "review"):
             from drs_core.wide_replay import save_wide_replay
             frames, fps, cal = args.review
+            if "frame" in extra["reviews"]["wide"]:
+                from drs_core.review_images import save_review_images
+                save_review_images(extra, frames, cal, Path(args.out_dir), args.prefix)
             save_wide_replay(extra, frames, cal, dict(nominal_fps=fps),
                              args.out_dir, args.prefix, width=args.width)
         with open(json_path, "w", encoding="utf8") as fp:
@@ -142,18 +151,20 @@ def run_delivery(args, t0, json_path, report):
     fps = cap.get(cv2.CAP_PROP_FPS)
     if not 0 < fps < np.inf:
         fps = 30.0
-    frames = []
+    frames, timestamps = [], []
     while True:
         ok, fr = cap.read()
         if not ok:
             break
         frames.append(fr)
+        timestamps.append(cap.get(cv2.CAP_PROP_POS_MSEC) / 1000.)
     cap.release()
     if not frames:
         raise TrackingUnavailable("No frames could be decoded from the video")
 
     # Layer 0: True Physical Frame Timing (auto-detects 3:2 pulldown / duplicate frames)
-    timing = compute_true_frame_timing(frames, fps, args.capture_fps)
+    timing = compute_true_frame_timing(frames, fps, args.capture_fps, timestamps)
+    report["time_source"] = timing["time_source"]
     if timing["cadence"]:
         report["cadence"] = timing["cadence"]
         print(f"[Timing] Inferred repeating intervals {timing['cadence']['intervals_ms']} ms")
@@ -170,6 +181,18 @@ def run_delivery(args, t0, json_path, report):
     if lens:
         print(f"[Lens] {lens}", flush=True)
         frames = rectify(original,lens)
+    if not args.pose_model:
+        pose_file = Path(args.cal_model).with_name("yolov8n-pose.pt")
+        if pose_file.is_file():
+            args.pose_model = str(pose_file)
+    pose = None
+    if (runtime is not None and args.pose_model and not args.reference_video
+            and frames[0].shape[0] > frames[0].shape[1]):
+        from drs_core.active_pitch import batter_region
+        from drs_core.inference import YoloDetector
+        pose = YoloDetector(args.pose_model, runtime, "pose")
+        met.batter_region = batter_region(frames, pose)
+        report["batter_region"] = met.batter_region
     args.review = (frames, fps, None)
     try:
         if args.reference_video:
@@ -186,6 +209,9 @@ def run_delivery(args, t0, json_path, report):
         report["lens_retry"] = dict(profile=lens, failure=str(exc))
         print("[Lens] Retrying calibration on original pixels", flush=True)
         frames, lens = original, None
+        if pose is not None:
+            met.batter_region = batter_region(frames, pose)
+            report["batter_region"] = met.batter_region
         met.require_vertical = False
         report["lens"] = None
         args.review = (frames, fps, None)
@@ -241,17 +267,14 @@ def run_delivery(args, t0, json_path, report):
         raise TrackingUnavailable("Camera uncertainty permits alignment review only")
     report["stage"] = "ball detection"
     print(f"[Trajectory] Camera profile {profile}")
-    if not args.pose_model:
-        pose_file = Path(args.cal_model).with_name("yolov8n-pose.pt")
-        if pose_file.is_file():
-            args.pose_model = str(pose_file)
-            print(f"[Trajectory] Using local pose checkpoint {pose_file}")
     # Layer 2: Two-Pass Multi-Hypothesis 2D Ball Perception
     from drs_core.perception import TwoPassBallPerception
-    perc = TwoPassBallPerception(ball_weights=args.ball_model, pose_weights=args.pose_model, runtime=runtime)
-    if args.review_mode in ("auto", "wide") and args.pose_model:
+    perc = TwoPassBallPerception(ball_weights=args.ball_model, pose_weights=args.pose_model, runtime=runtime,
+                                 pose_detector=pose)
+    if args.review_mode in ("auto", "wide"):
         # A failed trajectory can still yield an independent pre-delivery stance.
-        args._wide_context = dict(frames=frames, cal=cal, timing=timing, pose=perc.pose_model)
+        args._wide_context = dict(frames=frames, cal=cal, timing=timing,
+                                  pose=perc.pose_model if args.pose_model else None)
     print(f"[Perception] model={perc.ball_weights} | classes={perc.classes} | imgsz=({perc.imgsz_a}, {perc.imgsz_b})")
     frange = None
     if args.frame_range:
@@ -268,6 +291,8 @@ def run_delivery(args, t0, json_path, report):
         print(f"[Motion] {stats}")
 
     report.update(stage="incoming flight", candidate_frames=len(cands1))
+    if args.review_mode in ("auto", "wide"):
+        args._wide_context["candidates"] = cands1
     # Layer 3: Pre-Bounce RK4 RANSAC + Pass 2 Post-Bounce Cone + Batter Pad Localization
     if args.contact_frame is not None and (args.contact_frame >= len(frames)
             or timing["is_dup"][args.contact_frame] or not cal["valid_pose"][args.contact_frame]):
@@ -295,9 +320,9 @@ def run_delivery(args, t0, json_path, report):
         if flight.get("projection_check"):
             print(f"[Projection] {flight['projection_check']}")
         view = replay_review(flight,cal)
-        report["replay"] = dict(cards=view.cards, basis=view.basis, freeze_frame=int(view.frame),
+        report["replay"] = dict(cards=view.display_cards, basis=view.basis, freeze_frame=int(view.frame),
                                 contact_m=None if view.marker is None else view.marker.tolist())
-        print(f"[Replay] F{view.frame} | {view.basis} | {view.cards}")
+        print(f"[Replay] F{view.frame} | {view.basis} | {view.display_cards}")
     if drs is None:
         status = "ESTIMATED"
     else:
@@ -306,6 +331,7 @@ def run_delivery(args, t0, json_path, report):
         report["stage"] = "complete"
     print(f"[Tracking] {status}")
     extra = additional_reviews(args, drs, cal, timing, frames=frames, estimate=report.get("estimate"),
+                               candidates=cands1,
                                pose=perc.pose_model if args.pose_model and args.review_mode in ("auto", "wide") else None)
     if extra and not args.check:
         from drs_core.review_images import save_review_images

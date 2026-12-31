@@ -167,7 +167,7 @@ def ball(img, xy, radius):
 
 
 def verdict_color(key, value):
-    if "UMPIRE" in value or value in ("NO CALL","UNKNOWN","OUTSIDE","UNCERTAIN"):
+    if "UMPIRE" in value or value in ("NO CALL","NO DECISION","UNKNOWN","OUTSIDE","UNCERTAIN"):
         return (211, 122, 6, 239)
     if value in ("HITTING", "OUT", "IN LINE") or (key == "pitching" and value == "OUTSIDE OFF"):
         return (184, 16, 20, 231)
@@ -271,7 +271,7 @@ class PortraitReplay:
             self.curves.append(self.review.post)
         if not 0 < drs["r_bounce"][1] < self.length:
             raise ValueError("Bounce outside the pitch. Review tracking before rendering.")
-        self.sprites = [make_card(k, self.review.cards[k].upper(), width)
+        self.sprites = [make_card(k, self.review.display_cards[k].upper(), width)
                         for k in ("pitching","impact","wickets","decision")]
 
         H,W = frames[self.impact].shape[:2]
@@ -294,13 +294,6 @@ class PortraitReplay:
         backdrop = cv2.resize(backdrop, (self.w,self.h), interpolation=cv2.INTER_CUBIC)
         self.dim = cv2.addWeighted(backdrop,.28,np.full_like(backdrop,(35,34,16)),.72,0)
         self.notice = make_notice(width, self.review, drs)
-        self.bounce_ring = None
-        margin = drs.get("bounce_review",{}).get("margin_xy_m")
-        if margin:
-            angle = np.linspace(0,2*np.pi,48)
-            x,y,_ = drs["r_bounce"]
-            self.bounce_ring = np.column_stack((x+margin[0]*np.cos(angle),
-                                                y+margin[1]*np.sin(angle),np.zeros_like(angle)))
 
     def crop(self, idx):
         return cv2.warpAffine(self.frames[idx],self.affine,(self.w,self.h),
@@ -315,10 +308,6 @@ class PortraitReplay:
         img = cv2.addWeighted(self.freeze, 1-fade, self.dim, fade, 0)
         scale = self.w/720
         ground(img,cam,self.length)
-        if self.bounce_ring is not None and sec >= self.live_end+.47:
-            ring,z = cam.project(self.bounce_ring)
-            if np.min(z) > .1:
-                cv2.polylines(img,[fixed(ring)],True,(90,224,255),max(1,round(2*scale)),cv2.LINE_AA,4)
         near_first = cam.eye[1] > self.length/2
         wicket(img,cam,0 if near_first else self.length,scale)
         # Fitted flight first. Hold at impact before extending to the stumps.

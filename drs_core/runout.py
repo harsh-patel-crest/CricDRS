@@ -1,4 +1,4 @@
-"""Side-on run-out review. Locate a replay cue, never infer grounding from pixels."""
+"""Side-on run-out review with model-checked timing and separate reviewed calls."""
 from collections import deque
 import json
 
@@ -7,53 +7,13 @@ import numpy as np
 
 from .bundle import video_digest
 from .creases import OFFSET
-from .metrology import STUMP_HEIGHT
+from .metrology import STUMP_HEIGHT, _frame_motion
+from .runout_models import WicketModels
+from .wicket_break import observe, select_event, uprights, same_play
 
 
-def wickets(frame):
-    """Find slender blue uprights and the vertical extent of pink LED light inside."""
-    h, w = frame.shape[:2]
-    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-    mask = cv2.inRange(hsv, (98, 60, 52), (140, 255, 255))
-    kernel = np.ones((max(3, h // 35 | 1), 3), np.uint8)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
-    for x, y, width, height, area in cv2.connectedComponentsWithStats(mask)[2][1:].tolist():
-        if not (.08*h < height < .82*h and 2 <= width < height*.26
-                and area > .24*width*height and 0 < x < w-width):
-            continue
-        # Exclude the bail and the white stump markings at ground level.
-        crop = frame[y+height//12:y+9*height//10, x:x+width].astype(np.int16)
-        b, g, r = cv2.split(crop)
-        rows = ((r > 155) & (r > g+14) & (b > 115)).any(axis=1)
-        yield [x, y, width, height], float(rows.sum()/height)
-
-
-def same_wicket(a, b):
-    x, y, w, h = a
-    u, v, s, t = b
-    # A white ball can obscure the bottom of the upright on the flash frame.
-    return (.58*h <= t <= 1.75*h and abs(x+w/2-u-s/2) < .22*h
-            and abs(y-v) < .22*h)
-
-
-def led_onsets(history):
-    """Two dark observations then two illuminated ones on the same moving wicket."""
-    if len(history) != 4:
-        return
-    (_, before), (_, prior), (index, current), (_, after) = history
-    for box, light in current:
-        if (light >= .08
-                and all(any(score < .05 and same_wicket(box, other) for other, score in obs)
-                        for obs in (before, prior))
-                and any(score >= .08 and same_wicket(box, other) for other, score in after)):
-            previous = next(other for other, score in prior if score < .05 and same_wicket(box, other))
-            if box[3] < .8*previous[3]:
-                box = [*box[:3], previous[3]]
-            yield index, box
-
-
-def crease_centre(frame, box):
-    """Frame the long painted ridge near a side-on wicket. Never a legal line estimate."""
+def crease_lines(frame, box):
+    """Find long painted ridges, in x = u + slope * (y - base) form."""
     x, y, w, h = box
     height, width = frame.shape[:2]
     base = y+h
@@ -73,9 +33,18 @@ def crease_centre(frame, box):
         distance = abs(u-x-w/2)/h
         if 0 <= u < width and .9 < distance < 2.5:
             score = abs(y2-y1)/h - abs(distance-OFFSET/STUMP_HEIGHT)
-            options.append((score, round(u)))
+            options.append((score, u, (x2-x1)/(y2-y1)))
     if options:
-        return [max(options)[1], min(height-1, base)]
+        score, centre, slope = max(options)
+        return [(u, m) for s, u, m in options
+                if s >= score-.65 and abs(u-centre) < .15*h and abs(m-slope) < .12]
+    return []
+
+
+def crease_centre(frame, box):
+    lines = crease_lines(frame, box)
+    if lines:
+        return [round(float(np.median([u for u, _ in lines]))), min(len(frame)-1, box[1]+box[3])]
 
 
 def scan(cap, args):
@@ -83,7 +52,11 @@ def scan(cap, args):
     if not 0 < fps < np.inf:
         raise ValueError("Missing source frame rate")
     manual = args.break_frame
+    mode = getattr(args, "wicket_mode", "auto")
     history = deque(maxlen=4)
+    models = WicketModels(args)
+    window = deque(maxlen=4)
+    motion = deque(maxlen=3)
     distinct, hits = [], []
     previous = None
     i = 0
@@ -94,9 +67,14 @@ def scan(cap, args):
             break
         if i == 0:
             height, width = frame.shape[:2]
+            if box is not None:
+                x, y, w, h = box
+                if min(x, y) < 0 or min(w, h) <= 0 or x+w > width or y+h > height:
+                    raise ValueError("Wicket box must be inside the source frame")
+                box = list(box)
         if frame.shape[:2] != (height, width):
             raise ValueError("Frame size changed during review")
-        # Keep source indices. Repeated pictures must not corroborate an LED flash.
+        # Keep source indices. Repeated pictures cannot corroborate a moving bail.
         sample = frame[::4, ::4]
         repeated = False
         if previous is not None:
@@ -107,29 +85,42 @@ def scan(cap, args):
         if not repeated or i == manual:
             distinct.append(i)
             if manual is None:
-                history.append((i, list(wickets(frame))))
-                hits.extend(led_onsets(history))
+                boxes = [box] if box is not None else uprights(frame)
+                observations = [obs for candidate in boxes
+                                if (obs := observe(frame, candidate, mode)) is not None]
+                history.append((i, observations))
+                if window:
+                    # Estimate once per distinct pair. Fixed boxes are in source coordinates.
+                    transform = None if box is not None else _frame_motion([window[-1][1], frame])[1]
+                    motion.append(transform)
+                window.append((i, frame))
+                hits.extend(models.proposals(history, dict(window), mode, box is not None, motion))
             elif i == manual and box is None:
-                box = max((b for b, _ in wickets(frame)), key=lambda b: b[3], default=None)
+                box = max(uprights(frame), key=lambda b: b[3], default=None)
         i += 1
     if not i:
         raise ValueError("No decodable video frames")
     info = dict(total_frames=i, nominal_fps=fps, duplicates=i-len(distinct), width=width, height=height)
-    if manual is None and len(hits) != 1:
-        reason = "Multiple possible LED events" if hits else "No supported LED onset"
-        return info, dict(status="unavailable", decision=None, frame=None,
-                          candidates=[j for j, _ in hits],
+    if mode == "auto":
+        # A bail or light cue takes priority over inferred plastic contact on the same play.
+        hits = [hit for hit in hits if hit["cue"] != "ball_contact" or not any(
+            other["cue"] != "ball_contact" and abs(other["frame"]-hit["frame"]) <= max(1, .1*fps)
+            and same_play(hit, other) for other in hits)]
+    detector = models.path.name if models.stumps is not None else None
+    event = select_event(hits, fps)
+    if manual is None and event is None:
+        reason = "Multiple possible wicket events" if hits else "No clear wicket event"
+        if mode == "contact" and not models.contact_available:
+            reason = "Ball contact requires local stump and ball models"
+        return info, dict(status="unavailable", decision=None, frame=None, stump_model=detector,
+                          candidates=[hit["frame"] for hit in hits], evidence=hits,
                           reasons=[reason + ". Select --break-frame for manual review."])
     if manual is None:
-        index, box = hits[0]
+        index, box = event["frame"], event["box"]
     else:
         index = manual
         if not 0 <= index < i:
             raise ValueError(f"Break frame must be in 0..{i-1}")
-    if box is not None:
-        x, y, w, h = box
-        if min(x, y) < 0 or min(w, h) <= 0 or x+w > width or y+h > height:
-            raise ValueError("Wicket box must be inside the source frame")
     if args.crease_point is not None:
         x, y = args.crease_point
         if not (0 <= x < width and 0 <= y < height):
@@ -139,9 +130,13 @@ def scan(cap, args):
     # Source time is the video clock, including repeats, never a physical margin.
     slow = [j for j in distinct if index-.60*fps <= j <= index+.20*fps]
     call = {"out":"OUT", "not-out":"NOT OUT"}.get(args.runout_decision)
+    reasons = [] if call else ["Confirm a fair break and the runner's grounding."]
+    if manual is None and detector is None:
+        reasons.append("Stump model missing. Timing is based on appearance only.")
     return info, dict(status="reviewed" if call else "candidate", decision=call,
-                      reasons=[] if call else ["Confirm a fair break and the runner's grounding."],
-                      frame=index, video_time_s=index/fps, cue="manual" if manual is not None else "led_onset",
+                      reasons=reasons,
+                      frame=index, video_time_s=index/fps, cue="manual" if manual is not None else event["cue"],
+                      evidence=hits, stump_model=detector, decision_source="reviewer" if call else None,
                       wicket_box=box, crease_point=args.crease_point, step_frames=steps, slow_frames=slow)
 
 
@@ -172,23 +167,29 @@ def review_clip(video, directory, prefix, args):
         finally:
             cap.release()
         result.update(info, video_sha256=video_digest(video), reviews={"runout": review},
-                      review_inputs=dict(break_frame=args.break_frame, wicket_box=args.wicket_box,
+                      review_inputs=dict(wicket_mode=getattr(args, "wicket_mode", "auto"),
+                                         break_frame=args.break_frame, wicket_box=args.wicket_box,
                                          crease_point=args.crease_point, decision=args.runout_decision))
         index = review["frame"]
         if index is not None:
-            selected = {index} if args.check else set(review["slow_frames"] + review["step_frames"])
+            selected = set(review["step_frames"])
+            if not args.check:
+                selected.update(review["slow_frames"])
             frames = read_frames(video, selected)
             if review["crease_point"] is None and review["wicket_box"] is not None:
                 review["crease_point"] = crease_centre(frames[index], review["wicket_box"])
+            if review["cue"] != "manual" and review["stump_model"]:
+                from .runout_decision import estimate
+                estimate(frames, review, crease_lines)
             if not args.check:
                 from .runout_replay import render
                 review["replay"] = render(frames, review, info, directory, prefix, args.width)
         path = directory / f"{prefix}_runout_bundle.json"
         path.write_text(json.dumps(result, indent=2, allow_nan=False), encoding="utf8")
         result["bundle"] = str(path)
-        print("[Run out]", review["decision"] or review["status"].upper(),
+        print("[Run out]", review["status"].upper(), review["decision"] or "INCONCLUSIVE",
               "frame", index, *review["reasons"])
-    except (OSError, ValueError, RuntimeError, cv2.error) as exc:
+    except (ImportError, OSError, ValueError, RuntimeError, cv2.error) as exc:
         result["error"] = str(exc)
         print("[Run out] ERROR", exc)
     return result

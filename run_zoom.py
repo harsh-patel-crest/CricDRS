@@ -86,7 +86,8 @@ def run(args, check=False):
         target = detect(video, n, w, h, fps,
                         model(args.cal_model, "calibration.tflite"), model(args.ball_model, "best.pt"),
                         model(args.pose_model, "yolov8n-pose.pt"), args.force_zoom, manual, args.center,
-                        args.landmarks, args.pitch_length, getattr(args, "device", "auto"))
+                        args.landmarks, args.pitch_length, getattr(args, "device", "auto"),
+                        getattr(args, "delivery_window", None), getattr(args, "batter_region", None))
     if not np.isfinite(target.centers).all():
         raise ValueError("Non-finite zoom coordinates.")
     i = target.frame

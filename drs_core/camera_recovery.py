@@ -133,6 +133,7 @@ def repair_poses(met, frames, cal, fps, lo, hi, fallback, report):
     models = [met]
     if alt.is_file() and alt.resolve() != met.model_path.resolve():
         models.insert(0, StumpMetrology(str(alt), met.pitch_length_m))
+        models[0].batter_region = met.batter_region
     world = met.world_pts
     found = {}
     for i in missing:
