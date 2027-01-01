@@ -202,31 +202,47 @@ def whole_flight(points, cal, timing):
     camera = _Camera(cal, ids)
     flight_data = points, ids, times, origin, pixels, camera, length, clock, valid
     estimate, reason = _describe(_solve(camera, times, pixels, length), *flight_data)
-    if estimate is None or estimate["whole_flight"]["status"] == "full":
+    if estimate is not None and estimate["whole_flight"]["status"] == "full":
         return estimate, reason
-    # Few balls were used after the bounce. Let the turn in the picture place it.
+    # When few balls were used after the bounce, or a short-pitched ball bowled
+    # from behind the popping crease dropped below 1.5 m by y=1.8 m, let the
+    # visible turn in the picture place the bounce before giving up.
+    if estimate is None and (reason is None or not reason.startswith("release height")):
+        return None, reason
     from .seen_bounce import solve
     fit, note = solve(camera, times, pixels, length)
     if fit:
-        seen, note = _describe(fit, *flight_data)
+        seen, seen_reason = _describe(fit, *flight_data, allow_crease_release=estimate is None)
         if seen and seen["whole_flight"]["bounced"]:
             # One later ball can be a false detection. Two make the bounce observed.
-            seen["whole_flight"].update(turn_refit=True, bounce_seen=seen["outgoing_count"] >= 2,
-                                        previous_bounce_y_m=estimate["r_bounce"][1])
+            extra = dict(turn_refit=True, bounce_seen=seen["outgoing_count"] >= 2)
+            if estimate is not None:
+                extra["previous_bounce_y_m"] = estimate["r_bounce"][1]
+            seen["whole_flight"].update(extra)
             return seen, None
+        note = seen_reason or note
+    if estimate is None:
+        return None, reason
     estimate["whole_flight"]["turn_note"] = note
     return estimate, None
 
 
-def _describe(fit, points, ids, times, origin, pixels, camera, length, clock, valid):
+def _describe(fit, points, ids, times, origin, pixels, camera, length, clock, valid, *,
+              allow_crease_release=False):
     """Check that a fit is a real delivery and describe it. Returns (estimate, reason)."""
     p, keep = fit["params"], fit["keep"]
     if len(keep) < MIN_POINTS:
         return None, "too few observations follow one flight"
     rms = float(np.sqrt(np.mean(fit["error"][keep]**2)))
     release = float(_release_height(p)[0])
+    release_ok = 1.5 <= release <= 3.1
+    if not release_ok and allow_crease_release and release < 1.5:
+        first_pt = flight(p, [times[keep[0]]])[0]
+        if 0. <= first_pt[1] < RELEASE_Y_M and 1.5 <= first_pt[2] <= 3.1:
+            release_ok = True
+            release = float(first_pt[2])
     speed = float(np.linalg.norm(p[3:6])*3.6)
-    checks = [(1.5 <= release <= 3.1, f"release height {release:.2f} m is not a bowler's"),
+    checks = [(release_ok, f"release height {release:.2f} m is not a bowler's"),
               (35 <= speed <= 165, f"speed {speed:.0f} km/h is not a delivery"),
               (rms <= PIXEL_SIGMA, f"flight misses the ball by {rms:.1f} px"),
               ("turn" in fit or len(keep) >= .6*len(points), "most observations do not follow one flight")]
@@ -259,9 +275,11 @@ def _describe(fit, points, ids, times, origin, pixels, camera, length, clock, va
     pre = flight(p, np.linspace(0., split, 90))
     post = flight(p, np.linspace(split, arrival, 36)) if bounced else np.zeros((0, 3))
     last = int(ids[keep[-1]])
-    arrival_frame = int(np.clip(np.searchsorted(clock, origin+arrival), 0, len(clock)-1))
+    estimated_arrival = int(np.clip(np.searchsorted(clock, origin+arrival), 0, len(clock)-1))
+    arrival_frame = estimated_arrival
     while arrival_frame > last and not valid[arrival_frame]:
         arrival_frame -= 1
+    arrival_clamped = bool(arrival_frame < estimated_arrival)
 
     def error(rows):
         return float(np.sqrt(np.mean(fit["error"][rows]**2))) if len(rows) else 0.
@@ -282,5 +300,7 @@ def _describe(fit, points, ids, times, origin, pixels, camera, length, clock, va
                           rmse_px=rms, release_height_m=release, speed_at_bounce_kmh=speed,
                           bounce_sigma_y_m=float(sigma[1]), rejected=int(len(points)-len(keep)),
                           longest_gap_s=float(np.max(np.diff(times[keep]))),
-                          unseen_before_batter_s=max(0., unseen)),
+                          unseen_before_batter_s=max(0., unseen),
+                          estimated_arrival_frame=estimated_arrival,
+                          arrival_clamped=arrival_clamped),
         curves_3d=dict(pre_bounce=pre.tolist(), post_bounce=post.tolist())), None

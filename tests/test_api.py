@@ -94,7 +94,7 @@ class ApiTests(unittest.TestCase):
                                        [0, 15, 30], atol=2)
             self.small.unlink()
             rgb = self.finish(self.submit(review="ball", ball_input="rgb", check=True))
-            self.assertEqual(Path(model.call_args.args[0]), self.models/"best.pt")
+            self.assertEqual(Path(model.call_args.args[0]).resolve(), (self.models/"best.pt").resolve())
             self.assertEqual(rgb["result"]["ball_input"], "rgb")
             np.testing.assert_allclose(model.return_value.predict.call_args_list[-2].args[0][0, 0],
                                        [60, 60, 60], atol=2)

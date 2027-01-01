@@ -45,6 +45,36 @@ class WholeFlightTests(unittest.TestCase):
         estimate, _ = whole_flight([p for p in points if p["frame"]/30 < .55], cal, timing)
         self.assertEqual(estimate["whole_flight"]["status"], "completed")
         self.assertEqual(estimate["outgoing_count"], 0)
+        self.assertFalse(estimate["whole_flight"]["arrival_clamped"])
+        self.assertEqual(estimate["whole_flight"]["estimated_arrival_frame"], estimate["arrival_frame"])
+
+    def test_early_camera_end_reports_arrival_clamped(self):
+        points, cal, timing = scene(BALL)
+        cutoff = 16
+        cal["valid_pose"][cutoff+1:] = False
+        estimate, _ = whole_flight([p for p in points if p["frame"] <= cutoff], cal, timing)
+        self.assertEqual(estimate["whole_flight"]["status"], "completed")
+        self.assertEqual(estimate["outgoing_count"], 0)
+        self.assertEqual(estimate["arrival_frame"], cutoff)
+        self.assertTrue(estimate["whole_flight"]["arrival_clamped"])
+        self.assertGreater(estimate["whole_flight"]["estimated_arrival_frame"], cutoff)
+
+    def test_short_ball_released_behind_popping_crease_is_accepted_via_turn(self):
+        # Short-pitched ball observed from y~0.3 m at z~1.62 m that drops below
+        # 1.5 m before reaching y=1.8 m, with a clean visible bounce.
+        short = np.array([-.6, 7.0, .31, -.5, 20.5, -6.4, .5, .83, 0., .45])
+        points, cal, timing = scene(short, seconds=.9, fps=60.)
+        times = timing["t_true"]
+        world = flight(short, times)
+        uv = cv2.projectPoints(world, cal["rvecs"][0], cal["tvecs"][0], cal["K"], None)[0][:, 0]
+        obs = [dict(frame=i, u=float(uv[i, 0]), v=float(uv[i, 1]), source="winA", confidence=.8)
+               for i in range(len(times)) if .2 < world[i, 1] < 16.]
+        estimate, reason = whole_flight(obs, cal, timing)
+        self.assertIsNone(reason)
+        self.assertIsNotNone(estimate)
+        self.assertTrue(estimate["whole_flight"]["turn_refit"])
+        self.assertGreaterEqual(estimate["outgoing_count"], 3)
+        self.assertLess(abs(estimate["r_bounce"][1] - 7.0), .5)
 
     def test_ball_after_the_shot_is_ignored(self):
         points, cal, timing = scene(BALL)

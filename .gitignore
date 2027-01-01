@@ -8,6 +8,11 @@ datasets/
 downloads/
 test-fulltrack-video-clips/
 output/
+results/
+logs/
+videos/*
+!videos/.gitkeep
+!videos/README.md
 
 # Individual files
 build_frontfoot_dataset.py

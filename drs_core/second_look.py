@@ -102,8 +102,12 @@ def second_look(analyze, args, met, frames, cal, fps, timing, perc, solver, cand
                     return fit, pad, cands
             else:
                 log["zoom_repair"] = retry_reason
-    if whole is None and not cal["valid_pose"].all() and window is None:
+    incomplete_tail = (whole is not None and whole["whole_flight"]["status"] != "full"
+                       and whole["outgoing_count"] == 0
+                       and not cal["valid_pose"][whole["last_observation_frame"]+1:].all())
+    if (whole is None or incomplete_tail) and not cal["valid_pose"].all() and window is None:
         from .camera_repair import extend_camera
+        prev_whole, prev_reason = whole, reason
         trial = copy.deepcopy(cal)
         added = extend_camera(frames, trial, met.world_pts, met.detect_keypoints)
         if added:
@@ -121,7 +125,8 @@ def second_look(analyze, args, met, frames, cal, fps, timing, perc, solver, cand
             fit, pad, _ = _attempt(analyze, args, met, frames, trial, fps, timing, perc, solver, merged, window, retry)
             whole, retry_reason = whole_flight(_visual_points(retry), trial, timing)
             retry["second_look"] = dict(log, camera_frames_added=len(added), second_reason=retry_reason)
-            if whole:
+            if whole and (prev_whole is None or whole["whole_flight"]["status"] == "full"
+                          or whole["outgoing_count"] > prev_whole["outgoing_count"]):
                 cal.update(trial)
                 if fit is not None and _agrees(fit, whole):
                     retry.setdefault("initial_failure", report.get("failure", "Camera pose missing during the delivery"))
@@ -130,6 +135,9 @@ def second_look(analyze, args, met, frames, cal, fps, timing, perc, solver, cand
                     return fit, pad, merged
                 _replace(report, retry)
                 cands = merged
+            elif prev_whole is not None:
+                log.update(camera_frames_discarded=len(added), extend_reason=retry_reason)
+                whole, reason = prev_whole, prev_reason
             else:
                 log.update(camera_frames_added=len(added), second_reason=retry_reason)
     if whole:

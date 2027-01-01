@@ -46,7 +46,84 @@ def _paint_observations(lines, index, h):
     return result
 
 
-def observe(frame, index, detections, use_paint=True):
+def filter_impossible_stumps(pts, confidence, h, w):
+    """Drop physically impossible stump detections without mutating cached outputs.
+
+    Removes inverted base/top pairs, far stumps appearing as tall as near stumps,
+    far bases sitting at near-wicket depth, and gross horizontal base/top splits.
+    """
+    del w
+    pts = np.asarray(pts, float).copy()
+    conf = np.asarray(confidence, float).copy()
+    if pts.shape != (12, 2) or conf.shape != (12,):
+        return pts, conf
+    valid_xy = np.isfinite(pts).all(axis=1) & np.isfinite(conf)
+    conf[~valid_xy] = 0.0
+    out_conf = conf.copy()
+    near_h = []
+    for k in (6, 8, 10):
+        dy = pts[k, 1] - pts[k+1, 1]
+        if conf[k] >= .40 and conf[k+1] >= .40 and dy > .04*h:
+            if abs(pts[k, 0] - pts[k+1, 0]) < .35*dy + 6.:
+                near_h.append(dy)
+    med_near_h = float(np.median(near_h)) if len(near_h) >= 2 else None
+    near_tops = [pts[k+1, 1] for k in (6, 8, 10) if conf[k+1] >= .40]
+    near_bases = [pts[k, 1] for k in (6, 8, 10) if conf[k] >= .40]
+    med_near_top_y = float(np.median(near_tops)) if len(near_tops) >= 2 else None
+    med_near_base_y = float(np.median(near_bases)) if len(near_bases) >= 2 else None
+    # On telephoto broadcast footage (>~115m away, near stumps <8% of frame height),
+    # far stumps legitimately exceed 0.85x near height; only tighten on close cameras.
+    far_height_limit = .85 if (med_near_h is not None and med_near_h >= .08*h) else .99
+    for start, other_h in ((0, med_near_h), (6, None)):
+        tops_y = [pts[k+1, 1] for k in range(start, start+6, 2) if conf[k+1] >= .40]
+        bases_y = [pts[k, 1] for k in range(start, start+6, 2) if conf[k] >= .40]
+        m_top_y = float(np.median(tops_y)) if len(tops_y) >= 2 else None
+        m_base_y = float(np.median(bases_y)) if len(bases_y) >= 2 else None
+        for k in range(start, start+6, 2):
+            if conf[k] < .40 or conf[k+1] < .40:
+                continue
+            dy = pts[k, 1] - pts[k+1, 1]
+            dx = abs(pts[k, 0] - pts[k+1, 0])
+            if dy <= 2.0:
+                b_bad = m_base_y is not None and abs(pts[k, 1] - m_base_y) > .03*h
+                t_bad = m_top_y is not None and abs(pts[k+1, 1] - m_top_y) > .03*h
+                if b_bad and not t_bad:
+                    out_conf[k] = 0.0
+                elif t_bad and not b_bad:
+                    out_conf[k+1] = 0.0
+                else:
+                    out_conf[k] = out_conf[k+1] = 0.0
+            elif other_h is not None and dy > far_height_limit*other_h:
+                if med_near_top_y is not None and abs(pts[k+1, 1] - med_near_top_y) < .25*other_h:
+                    out_conf[k+1] = 0.0
+                elif m_top_y is not None and abs(pts[k+1, 1] - m_top_y) > .15*other_h:
+                    out_conf[k+1] = 0.0
+                elif m_base_y is not None and abs(pts[k, 1] - m_base_y) > .15*other_h:
+                    out_conf[k] = 0.0
+                else:
+                    out_conf[k+1] = 0.0
+            elif dx > max(12.0, .35*dy):
+                sib_b = [pts[j, 0] for j in range(start, start+6, 2) if j != k and conf[j] >= .40]
+                sib_t = [pts[j+1, 0] for j in range(start, start+6, 2) if j != k and conf[j+1] >= .40]
+                if sib_b and sib_t:
+                    span_b = abs(pts[k, 0] - float(np.median(sib_b)))
+                    span_t = abs(pts[k+1, 0] - float(np.median(sib_t)))
+                    if span_b > span_t*1.5 + 8.:
+                        out_conf[k] = 0.0
+                    elif span_t > span_b*1.5 + 8.:
+                        out_conf[k+1] = 0.0
+                    else:
+                        out_conf[k] = out_conf[k+1] = 0.0
+                else:
+                    out_conf[k] = out_conf[k+1] = 0.0
+    if med_near_h is not None and med_near_base_y is not None:
+        for k in (0, 2, 4):
+            if conf[k] >= .40 and pts[k, 1] > med_near_base_y - .15*med_near_h:
+                out_conf[k] = 0.0
+    return pts, out_conf
+
+
+def observe(frame, index, detections, use_paint=True, sanitize_stumps=False):
     """Use heatmap labels unless a measured return and transverse lines disambiguate ends."""
     h, w = frame.shape[:2]
     lines = partial_corners(frame) if use_paint else {}
@@ -58,6 +135,8 @@ def observe(frame, index, detections, use_paint=True):
     # Ignore isolated line detections which reverse the pitch direction.
     if len(references) == 2 and references[6].xy[1]-references[0].xy[1] < .13*h:
         references.clear()
+    if sanitize_stumps:
+        detections = [filter_impossible_stumps(pts, confidence, h, w) for pts, confidence in detections]
     for pts, confidence in detections:
         for j, (p, score) in enumerate(zip(pts, confidence)):
             if not score >= .40 or not (0 <= p[0] < w and 0 <= p[1] < h):

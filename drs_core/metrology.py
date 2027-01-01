@@ -503,6 +503,8 @@ class StumpMetrology:
             models.append(StumpMetrology(str(alternate), self.pitch_length_m))
             models[-1].batter_region = self.batter_region
         observations = []
+        raw_detections = []
+        use_paint = landmarks != "stumps"
         for i, frame in enumerate(frames):
             detections = []
             for model in models:
@@ -510,21 +512,56 @@ class StumpMetrology:
                 if key not in cache:
                     cache[key] = model.detect_keypoints(frame)
                 detections.append(cache[key])
-            observations.append(observe(frame, i, detections,
-                                        use_paint=landmarks != "stumps"))
+            raw_detections.append(detections)
+            observations.append(observe(frame, i, detections, use_paint=use_paint))
         poses = recover(frames, observations, motion, self.pitch_length_m, fps)
-        if not poses and landmarks != "stumps":
+        # Retry with physically impossible stump detections filtered out only
+        # when the unfiltered partial solution failed, was weak, or implausible.
+        from .camera_repair import FOCAL_RANGE
+        h, w = frames[0].shape[:2]
+        def _weak_partial(group):
+            if not group:
+                return True
+            if any(s["alignment_only"] for s in group.values()):
+                return True
+            if h > w:
+                ratio = float(np.median([s["f"] for s in group.values()])) / max(w, h)
+                if not FOCAL_RANGE[0] <= ratio <= FOCAL_RANGE[1]:
+                    return True
+            return False
+        alt_poses = None
+        if _weak_partial(poses) or len(poses) < 3:
+            clean_obs = [observe(frame, i, detections, use_paint=use_paint, sanitize_stumps=True)
+                         for i, (frame, detections) in enumerate(zip(frames, raw_detections))]
+            sanitized = recover(frames, clean_obs, motion, self.pitch_length_m, fps)
+            if sanitized and (
+                not poses
+                or (_weak_partial(poses) and not _weak_partial(sanitized))
+                or (not _weak_partial(sanitized) and len(sanitized) > len(poses))
+            ):
+                alt_poses = poses
+                poses = sanitized
+        if not poses and use_paint:
             poses = recover_popping_creases(frames, motion, self.pitch_length_m, fps)
         if not poses:
             raise TrackingUnavailable("No stable partial landmark solution")
-        sparse = len(poses) < 2
-        if sparse:
-            single = next(iter(poses.values()))
-            if (len(single["landmark_ids"]) < 7 or single["rmse_px"] > max(1.5, .0018*max(frames[0].shape))):
-                raise TrackingUnavailable("Insufficient support for isolated partial calibration")
-        cal = self._assemble(frames, motion, poses, fps, 1, sparse, range(len(frames)), poses)
-        cal["alignment_only"] = any(s["alignment_only"] for s in poses.values())
-        return cal
+
+        def _finish(group):
+            sparse = len(group) < 2
+            if sparse:
+                single = next(iter(group.values()))
+                if (len(single["landmark_ids"]) < 7 or single["rmse_px"] > max(1.5, .0018*max(frames[0].shape))):
+                    raise TrackingUnavailable("Insufficient support for isolated partial calibration")
+            cal = self._assemble(frames, motion, group, fps, 1, sparse, range(len(frames)), group)
+            cal["alignment_only"] = any(s["alignment_only"] for s in group.values())
+            return cal
+
+        try:
+            return _finish(poses)
+        except TrackingUnavailable:
+            if alt_poses:
+                return _finish(alt_poses)
+            raise
 
     def _assemble(self, frames, motion, locked_kfs, fps, keyframe_step, sparse, kf_indices, primary):
         from .pose_tracking import extend_poses

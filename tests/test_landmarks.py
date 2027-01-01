@@ -188,9 +188,60 @@ class LandmarkTests(unittest.TestCase):
 
     def test_weak_geometry_cannot_override_a_supported_camera(self):
         from drs_core.camera_recovery import _prefer_partial
-        baseline = dict(valid_pose=np.array([False, True]), median_rmse_px=2.)
-        partial = dict(alignment_only=True, valid_pose=np.ones(2, bool), median_rmse_px=1.)
+        baseline = dict(valid_pose=np.array([False, True]), median_rmse_px=2.,
+                        W=720, H=1280, K=np.diag([1200., 1200., 1.]))
+        partial = dict(alignment_only=True, valid_pose=np.ones(2, bool), median_rmse_px=1.,
+                       W=720, H=1280, K=np.diag([1200., 1200., 1.]))
         self.assertFalse(_prefer_partial(baseline, partial))
         partial["alignment_only"] = False
         self.assertTrue(_prefer_partial(baseline, partial))
+        # A physically plausible partial fit beats a wider-coverage implausible portrait focal.
+        bad_base = dict(baseline, valid_pose=np.ones(10, bool), K=np.diag([2900., 2900., 1.]))
+        good_partial = dict(partial, valid_pose=np.ones(3, bool), K=np.diag([1170., 1170., 1.]))
+        self.assertTrue(_prefer_partial(bad_base, good_partial))
+        self.assertFalse(_prefer_partial(baseline, dict(good_partial, K=np.diag([2900., 2900., 1.]))))
+
+    def test_filter_impossible_stumps_drops_hallucinations_only(self):
+        from drs_core.landmarks import filter_impossible_stumps
+        pts = np.array([
+            [352., 600.], [358., 565.],
+            [359., 600.], [363., 565.],
+            [400., 600.], [369., 566.],  # far right base split 31px from top
+            [320., 888.], [320., 663.],
+            [352., 888.], [352., 663.],
+            [384., 888.], [384., 663.],
+        ])
+        conf = np.full(12, .9)
+        orig_pts, orig_conf = pts.copy(), conf.copy()
+        _, out_conf = filter_impossible_stumps(pts, conf, 1280, 720)
+        np.testing.assert_array_equal(pts, orig_pts)
+        np.testing.assert_array_equal(conf, orig_conf)
+        self.assertEqual(out_conf[4], 0.0)
+        self.assertGreater(out_conf[5], 0.0)
+        self.assertTrue((out_conf[6:] > 0).all())
+
+        # Inverted near base above top and far top pulled up to near height.
+        pts2 = pts.copy()
+        pts2[4] = [369., 600.]
+        pts2[1] = [358., 665.]  # far height 65? make it tall (near height ~225)
+        pts2[1] = [358., 350.]  # dy=250 > 0.85*225
+        pts2[6] = [320., 635.]  # near base above top (663)
+        _, out2 = filter_impossible_stumps(pts2, conf, 1280, 720)
+        self.assertEqual(out2[1], 0.0)
+        self.assertGreater(out2[0], 0.0)
+        self.assertEqual(out2[6], 0.0)
+        self.assertGreater(out2[7], 0.0)
+
+        # Telephoto camera (>115m behind wicket, near stumps <8% of frame height):
+        # a far stump at 0.88x near height is physically valid and must be kept.
+        tele = np.array([
+            [350., 600.], [350., 530.],
+            [360., 600.], [360., 530.],
+            [370., 600.], [370., 530.],
+            [348., 660.], [348., 580.],
+            [360., 660.], [360., 580.],
+            [372., 660.], [372., 580.],
+        ])
+        _, out_tele = filter_impossible_stumps(tele, np.full(12, .9), 1280, 720)
+        self.assertTrue((out_tele > 0).all())
 

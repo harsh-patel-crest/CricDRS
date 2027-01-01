@@ -286,8 +286,13 @@ def make_notice(width, review, drs):
     if review.basis in ("unverified","estimated"):
         whole = drs.get("whole_flight")
         if whole:
-            text = ("FULL 3D PATH   /   CONTACT UNVERIFIED" if whole["status"] == "full"
-                    else "3D PATH PART ESTIMATED   /   CONTACT UNVERIFIED")
+            if whole.get("arrival_clamped"):
+                prefix = "FULL 3D PATH" if whole["status"] == "full" else "3D PATH PART ESTIMATED"
+                text = f"{prefix}   /   CAMERA ENDED EARLY"
+            elif whole["status"] == "full":
+                text = "FULL 3D PATH   /   CONTACT UNVERIFIED"
+            else:
+                text = "3D PATH PART ESTIMATED   /   CONTACT UNVERIFIED"
         label = {"wicket_candidate":"POSSIBLE WICKET CONTACT", "bat_candidate":"POSSIBLE BAT CONTACT",
                  "pad_candidate":"POSSIBLE PAD CONTACT", "ambiguous":"CONTACT ORDER UNCLEAR"}.get(
                      drs.get("contact",{}).get("classification"))

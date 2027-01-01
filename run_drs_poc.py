@@ -201,13 +201,33 @@ def run_delivery(args, t0, json_path, report):
         met.batter_region = batter_region(frames, pose)
         report["batter_region"] = met.batter_region
     args.review = (frames, fps, None)
+    camera_cache = {}
+    before_camera = report.copy()
+    def measure_camera():
+        from drs_core.stump_edges import recover as retry_stump_edges
+        eligible = (args.review_mode == "lbw" and args.recovery != "off"
+                    and not args.calibration_only and args.allow_estimated
+                    and args.landmarks != "creases" and not lens)
+        try:
+            result = calibrate(met, frames, fps, args.cal_fallback, args.recovery, report,
+                               args.landmarks, cache=camera_cache)
+        except TrackingUnavailable:
+            if not eligible:
+                raise
+            result = retry_stump_edges(met, frames, fps, report, camera_cache)
+            if result is None:
+                raise
+        if eligible and result.get("alignment_only"):
+            return retry_stump_edges(met, frames, fps, report, camera_cache) or result
+        return result
+
     try:
         if args.reference_video:
             from drs_core.reference import load_reference
             cal = load_reference(args.reference_video,args.reference_bundle,original,fps,
                                  args.pitch_length,lens,report)
         else:
-            cal = calibrate(met, frames, fps, args.cal_fallback, args.recovery, report, args.landmarks)
+            cal = measure_camera()
     except TrackingUnavailable as exc:
         if args.reference_video:
             raise
@@ -222,8 +242,30 @@ def run_delivery(args, t0, json_path, report):
         met.require_vertical = False
         report["lens"] = None
         args.review = (frames, fps, None)
-        cal = calibrate(met, frames, fps, args.cal_fallback, args.recovery, report, args.landmarks)
+        camera_cache = {}
+        before_camera = report.copy()
+        cal = measure_camera()
     del original
+    try:
+        return _track_delivery(args, t0, json_path, report, frames, fps, timing, met, cal, lens, runtime, pose)
+    except TrackingUnavailable as failure:
+        if (args.calibration_only or args.review_mode != "lbw" or args.reference_video
+                or args.recovery == "off" or not args.allow_estimated or args.frame_range
+                or args.contact_frame is not None or report.get("estimate", {}).get("curves_3d")):
+            raise
+        from drs_core.camera_recovery import alternate_view
+        retry = dict(before_camera, initial_failure=str(failure))
+        alternate = alternate_view(met, frames, fps, cal, args.cal_fallback, args.recovery,
+                                   retry, args.landmarks, camera_cache, pose=pose)
+        if alternate is None:
+            raise
+    report.clear()
+    report.update(retry)
+    return _track_delivery(args, t0, json_path, report, frames, fps, timing, met, alternate, lens, runtime, pose)
+
+
+def _track_delivery(args, t0, json_path, report, frames, fps, timing, met, cal, lens, runtime, pose):
+    ball_input = args.ball_input
     args.review = (frames, fps, cal)
     profile = camera_profile(cal, args.camera)
     report.update(camera_profile=profile, valid_frames=int(cal["valid_pose"].sum()),
