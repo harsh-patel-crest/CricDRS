@@ -6,6 +6,7 @@ from drs_core.portrait import (
     MAX_ESTIMATED_BOUNCE_MARGIN_M,
     PortraitReplay,
     estimated_bounce_margin_too_high,
+    gap_label_position,
     side_view_framing,
     view_at,
 )
@@ -121,6 +122,33 @@ class Track1ReplayTests(TestCase):
         drs_full, cal_f, timing_f = _make_estimated_bundle(post_end_y=19.9)
         replay_full = PortraitReplay(frames, cal_f, timing_f, drs_full, width=360)
         self.assertIsNone(replay_full.gap_label)
+
+    def test_gap_label_avoids_strokes_and_keeps_padding(self):
+        background = np.zeros((90, 360, 3), np.uint8)
+        drawn = background.copy()
+        shape = (17, 122, 3)
+        x, y = gap_label_position(background, drawn, shape, 5)
+        # A stroke even just outside the label must trigger another position.
+        drawn[y, x - 2, 2] = 255
+        nx, ny = gap_label_position(background, drawn, shape, 5)
+        self.assertNotEqual((x, y), (nx, ny))
+        self.assertFalse(drawn[ny-5:ny+22, nx-5:nx+127].any())
+        drawn[:] = 255
+        self.assertIsNone(gap_label_position(background, drawn, shape, 5))
+
+    def test_gap_warning_is_visible_between_cards_and_footer(self):
+        for w, h in [(360, 640), (640, 360), (360, 362)]:
+            with self.subTest(size=(w, h)):
+                drs, cal, timing = _make_estimated_bundle()
+                cal["K"][:2, 2] = (w / 2, h / 2)
+                frames = [np.zeros((h, w, 3), np.uint8)] * 120
+                shot = PortraitReplay(frames, cal, timing, drs, width=360)
+                labeled = shot.draw(9)
+                shot.gap_label = None
+                changed = np.any(labeled != shot.draw(9), axis=2)
+                self.assertTrue(changed.any())
+                self.assertFalse(changed[:round(.66 * h)].any())
+                self.assertFalse(changed[round(.91 * h):].any())
 
     def test_bounce_margin_guard_uses_named_constant(self):
         self.assertEqual(MAX_ESTIMATED_BOUNCE_MARGIN_M, 2.5)

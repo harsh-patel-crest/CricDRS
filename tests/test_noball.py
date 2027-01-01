@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import cv2 as cv
 import numpy as np
@@ -37,6 +38,27 @@ def delivery(direction=-1, line=223):
 
 
 class NoBallTests(unittest.TestCase):
+    def test_optional_auto_calibration_model(self):
+        frames, indices, rows = delivery()
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder/"yolov8n-pose.pt").touch()
+            clip = folder/"clip.mp4"
+            clip.touch()
+            for custom in (None, folder/"custom.tflite"):
+                args = SimpleNamespace(model_dir=folder, cal_model=custom, device="cpu",
+                                       pitch_length=20.1168, check=True)
+                with self.subTest(custom=custom), \
+                        patch("drs_core.noball.decode", return_value=(frames, indices, 30)), \
+                        patch("drs_core.noball.rear_reference", return_value=None) as rear, \
+                        patch("drs_core.noball.YoloDetector") as detector:
+                    prediction = detector.return_value.predict.return_value[0]
+                    prediction.keypoints.data.cpu.return_value.numpy.side_effect = list(rows.values())
+                    result = review_clip(clip, folder, "delivery", args)
+                    self.assertNotIn("error", result)
+                    self.assertEqual(result["reviews"]["noball"]["decision"], "NO BALL")
+                    self.assertEqual(rear.call_args.args[1], custom or folder/"calibration.tflite")
+
     def test_replay_fills_both_panes_without_padding(self):
         review = dict(ankle=[220,120], torso_px=35, camera="side_on", direction=-1,
                       observations=[], decision="FAIR FRONT FOOT")

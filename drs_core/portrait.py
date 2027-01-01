@@ -324,6 +324,19 @@ def make_gap_label(width, gap_m):
     return data[:, :, 2::-1].astype(np.float32), data[:, :, 3:].astype(np.float32) / 255
 
 
+def gap_label_position(background, drawn, label_shape, padding):
+    """Prefer the left card margin above the footer, clear of the replay graphics."""
+    h, w = drawn.shape[:2]
+    gh, gw = label_shape[:2]
+    margin = round(w * .048)
+    for y in range(h - gh - padding, padding - 1, -(gh + padding)):
+        for x in (margin, w - gw - margin, (w - gw) // 2):
+            area = np.s_[y - padding:y + gh + padding, x - padding:x + gw + padding]
+            if cv2.norm(background[area], drawn[area], cv2.NORM_INF) == 0:
+                return x, y
+    return None
+
+
 class PortraitReplay:
     def __init__(self, frames, cal, timing, drs, width=1080, *, full_pitch=False):
         if width < 180 or width % 18:
@@ -387,10 +400,16 @@ class PortraitReplay:
         img = cv2.addWeighted(self.freeze, 1-fade, self.dim, fade, 0)
         scale = min(self.w,self.h)/720
         ground(img,cam,self.length)
+        a = self.live_end
+        show_gap = self.gap_label is not None and sec >= a + .66
+        if show_gap:
+            # Only inspect the strip between the decision cards and the footer.
+            # Keep the original pixels to detect the actual strokes at any camera angle.
+            top, bottom = round(self.h * .66), round(self.h * .91)
+            background = img[top:bottom].copy()
         near_first = cam.eye[1] > self.length/2
         wicket(img,cam,0 if near_first else self.length,scale)
         # Fitted flight first. Hold at impact before extending to the stumps.
-        a = self.live_end
         for curve,start,end in zip(self.curves,[a,a+.47],[a+.47,a+.66]):
             if sec < start:
                 break
@@ -408,14 +427,15 @@ class PortraitReplay:
         else:
             wicket(img,cam,self.length,scale)
         ball(img,tip,np.clip(cam.f*BALL_RADIUS_M/depth,3.45*scale,12*scale))
-        if self.gap_label is not None and sec >= a + .66:
+        if show_gap:
             grgb, gmask = self.gap_label
-            gh, gw = grgb.shape[:2]
-            gx = int(np.clip(round(float(tip[0]) + 14 * scale), round(16 * scale), self.w - gw - round(16 * scale)))
-            gy = int(np.clip(round(float(tip[1]) - gh - 12 * scale), round(self.h * .42), round(self.h * .89) - gh))
-            greg = img[gy:gy + gh, gx:gx + gw]
-            galpha = gmask * ease(sec, a + .66, a + .82)
-            greg[:] = grgb * galpha + greg * (1 - galpha)
+            position = gap_label_position(background, img[top:bottom], grgb.shape, round(10 * scale))
+            if position is not None:
+                gx, gy = position
+                gh, gw = grgb.shape[:2]
+                greg = img[top + gy:top + gy + gh, gx:gx + gw]
+                galpha = gmask * ease(sec, a + .66, a + .82)
+                greg[:] = grgb * galpha + greg * (1 - galpha)
         opacity = ease(sec,a,a+.15)
         if 12.02 < sec < 12.29:
             opacity *= min(1.,abs(sec-12.15)/.13)
