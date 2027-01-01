@@ -169,5 +169,3 @@ class AutoTests(TestCase):
             report = next(out.glob("review-*/results.json"))
             rows = json.loads(report.read_text())["clips"]
             self.assertEqual([Path(r["video"]).name for r in rows], ["a.mp4","b.mp4"])
-
-

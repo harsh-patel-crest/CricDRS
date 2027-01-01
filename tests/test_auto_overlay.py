@@ -93,6 +93,29 @@ class AutoOverlayTests(TestCase):
             self.assertEqual(clip["reason"], "No bounce")
             self.assertIn(f"Overlay {overlay}", out.getvalue())
 
+    def test_reports_overlay_and_reason_when_estimated_3d_is_skipped(self):
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            self._setup(folder)
+            reason = "Bounce-length uncertainty exceeds the limit"
+
+            def estimated(cmd):
+                (folder / "delivery_overlay.mp4").touch()
+                info = dict(stage="incoming flight", failure="Short track",
+                            estimate=dict(curves_3d={}, incoming_count=12, outgoing_count=2),
+                            estimated_3d_skipped=reason)
+                data = dict(tracking_result="ESTIMATED", drs=None, recovery=info)
+                (folder / "delivery_bundle.json").write_text(json.dumps(data))
+
+            args = SimpleNamespace(model_dir=folder, batter_hand="RHB", pitch_length=20.12,
+                                   lens="auto", check=False, width=720)
+            with patch("run_drs_poc.main", side_effect=estimated), \
+                    patch("run_zoom.run", side_effect=ValueError("no zoom")):
+                result = run_auto.assess(folder / "delivery.mp4", folder, args)
+            self.assertNotIn("estimated_3d", result)
+            self.assertEqual(result["estimated_3d_skipped"], reason)
+            self.assertTrue(Path(result["overlay"]).is_file())
+
     def test_reports_overlay_if_created_before_error(self):
         with TemporaryDirectory() as tmp:
             folder = Path(tmp)

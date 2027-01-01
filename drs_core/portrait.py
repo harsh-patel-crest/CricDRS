@@ -1,4 +1,4 @@
-"""Portrait delivery replay. All geometry shares the solver's world coordinates."""
+"""Source-aspect delivery replay. All geometry shares the solver's world coordinates."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -12,6 +12,7 @@ from PIL import Image, ImageDraw, ImageFont
 from imageio_ffmpeg import get_ffmpeg_exe
 
 from .replay_review import replay_review
+from .replay_layout import replay_size
 from .metrology import (STUMP_HEIGHT, STUMP_CENTER_HALF_W, WICKET_OUTER_HALF_W,
                         BALL_RADIUS_M, DEFAULT_PITCH_LENGTH)
 
@@ -63,6 +64,10 @@ def estimated_bounce_margin_too_high(estimate):
     return bool(margin and len(margin) >= 2 and float(margin[1]) > MAX_ESTIMATED_BOUNCE_MARGIN_M)
 
 
+def _orbit_scale(width, height):
+    return min(width / 720, height / 1280)
+
+
 def side_view_framing(curves, future, length, width, height):
     """Center the side view on the whole drawn path plus the stumps."""
     ys = [0.0, float(length)]
@@ -73,8 +78,7 @@ def side_view_framing(curves, future, length, width, height):
     y_lo = max(-0.5, min(ys))
     y_hi = max(float(length), max(ys))
     span = max(4.0, (y_hi - y_lo) + 1.8)
-    scale = width / 720
-    side_focal = 870 * scale
+    side_focal = 870 * _orbit_scale(width, height)
     radius = max(7.7, span / (0.86 * width / side_focal))
     return np.array([0., 0.5 * (y_lo + y_hi), .35]), radius
 
@@ -85,24 +89,31 @@ def view_at(sec, real, length, width, height, bounce_distance, side_target=None,
     if sec <= 5.05 or sec >= 12.15:
         return real
     stumps_target = np.array([0., length, .28])
-    if side_target is None:
-        side_target = stumps_target
-    if side_radius is None:
-        side_radius = max(7.7, 1.76 * bounce_distance)
     center = np.array([width * .5, height * .505])
-    scale = width / 720
+    scale = _orbit_scale(width, height)
     if sec <= 7.1:
         high = orbit(stumps_target, 0, length + 20., 5.6, 3050 * scale, center)
         return real.blend(high, ease(sec, 5.05, 6.1))
     a = ease(sec, 7.1, 8.75)
     b = ease(sec, 9.32, 10.97)
     through = a - b
-    target = stumps_target * (1 - through) + side_target * through
-    center += [0., height * .025 * through]
+    if side_target is None:
+        # Keep the striker's wicket on the right and frame the bounce and impact.
+        target = stumps_target
+        center += [width * .24 * through, height * .025 * through]
+        yaw = np.pi * (.54 * a + .46 * b)
+        pullback = .75
+    else:
+        target = stumps_target * (1 - through) + side_target * through
+        center += [0., height * .025 * through]
+        yaw = np.pi * (.50 * a + .50 * b)
+        pullback = .55
+    if side_radius is None:
+        side_radius = max(7.7, 1.76 * bounce_distance)
     # Pull back during the turn. The oblique view can span more pixels
     # than either endpoint, particularly for a long post-bounce flight.
-    turn_buffer = .55 * bounce_distance * 4 * a * (1 - a)
-    return orbit(target, np.pi * (.50 * a + .50 * b),
+    turn_buffer = pullback * bounce_distance * 4 * a * (1 - a)
+    return orbit(target, yaw,
                  (length + 20.) * (1 - a) + side_radius * through + 4.5 * b + turn_buffer,
                  5.6 * (1 - a) + 1.18 * through + 2.2 * b,
                  scale * (3050 - 2180 * through - 1875 * b), center)
@@ -236,6 +247,11 @@ def make_card(key, value, width):
     return data[:,:,2::-1].astype(np.float32), data[:,:,3:].astype(np.float32)/255
 
 
+def card_scale(width, height):
+    """Leave room for four cards across the top of a landscape replay."""
+    return min(height,round(.54*width)) if width>=height else width
+
+
 def cards(img, sprites, sec):
     h,w = img.shape[:2]
     for j,(rgb,mask) in enumerate(sprites):
@@ -243,8 +259,17 @@ def cards(img, sprites, sec):
         u = ease(sec,start,start+.22)
         if u == 0:
             continue
-        x = round(w*(.048-.025*(1-u)))
-        y = round(h*(.066+.083*(3-j)))
+        if w>=h:
+            # Keep the centre clear for the far wicket and the start of the path.
+            gap = round(.018*w)
+            x = round(.03*w) + min(j,3-j)*(rgb.shape[1]+gap)
+            if j>=2:
+                x = w-x-rgb.shape[1]
+            y = round(h*(.04-.02*(1-u)))
+        else:
+            x = round(w*(.048-.025*(1-u)))
+            step = max(.083*h, 1.1*len(rgb))
+            y = round(.066*h + step*(3-j))
         region = img[y:y+len(rgb),x:x+rgb.shape[1]]
         alpha = mask*u
         region[:] = rgb*alpha + region*(1-alpha)
@@ -303,11 +328,23 @@ def make_gap_label(width, gap_m):
     return data[:, :, 2::-1].astype(np.float32), data[:, :, 3:].astype(np.float32) / 255
 
 
+def gap_label_position(background, drawn, label_shape, padding):
+    """Prefer the left card margin above the footer, clear of the replay graphics."""
+    h, w = drawn.shape[:2]
+    gh, gw = label_shape[:2]
+    margin = round(w * .048)
+    for y in range(h - gh - padding, padding - 1, -(gh + padding)):
+        for x in (margin, w - gw - margin, (w - gw) // 2):
+            area = np.s_[y - padding:y + gh + padding, x - padding:x + gw + padding]
+            if cv2.norm(background[area], drawn[area], cv2.NORM_INF) == 0:
+                return x, y
+    return None
+
+
 class PortraitReplay:
-    def __init__(self, frames, cal, timing, drs, width=1080):
+    def __init__(self, frames, cal, timing, drs, width=1080, *, full_pitch=False):
         if width < 180 or width % 18:
-            raise ValueError("Width must be a multiple of 18 for even 9:16 video dimensions")
-        self.w, self.h = width, width*16//9
+            raise ValueError("Short edge must be a multiple of 18 and at least 180")
         self.frames = frames
         self.drs = drs
         self.length = float(cal.get("pitch_length_m", DEFAULT_PITCH_LENGTH))
@@ -322,29 +359,27 @@ class PortraitReplay:
             self.curves.append(self.review.post)
         if not 0 < drs["r_bounce"][1] < self.length+.01:
             raise ValueError("Bounce outside the pitch. Review tracking before rendering.")
-        self.side_target, self.side_radius = side_view_framing(
-            self.curves, self.review.future, self.length, self.w, self.h
-        )
+        H,W = frames[self.impact].shape[:2]
+        self.w, self.h = replay_size(W, H, width)
+        self.side_target = self.side_radius = None
+        if full_pitch:
+            self.side_target, self.side_radius = side_view_framing(
+                self.curves, self.review.future, self.length, self.w, self.h
+            )
         self.gap_label = None
         if (self.review.basis == "estimated" and not len(self.review.future)
                 and len(self.review.post)):
             gap_m = self.length - float(self.review.post[-1, 1])
             if gap_m > 0.5:
                 self.gap_label = make_gap_label(width, gap_m)
-        self.sprites = [make_card(k, self.review.display_cards[k].upper(), width)
+        self.sprites = [make_card(k, self.review.display_cards[k].upper(), card_scale(self.w,self.h))
                         for k in ("pitching","impact","wickets","decision")]
-
-        H,W = frames[self.impact].shape[:2]
         K = np.asarray(cal["K"])
         R = cv2.Rodrigues(np.asarray(cal["rvecs"][self.impact]))[0]
         eye = -R.T @ np.asarray(cal["tvecs"][self.impact]).reshape(3)
-        base = Camera(eye, R, K[0,0], K[:2,2])
-        stumps,_ = base.project([[0,0,0],[0,self.length,0]])
-        scale = max(self.w/W, self.h/H)
-        # Use the same framing for the whole shot so pan and hand-held motion stay natural.
-        cx = np.clip(stumps[:,0].mean()*scale, width/2, W*scale-width/2)
-        cy = H*scale/2
-        shift = np.array([width/2-cx, self.h/2-cy])
+        # Apply the same uniform fit to the footage and its calibrated camera.
+        scale = min(self.w/W, self.h/H)
+        shift = .5*np.array([self.w-W*scale, self.h-H*scale])
         self.camera = Camera(eye, R, K[0,0]*scale, K[:2,2]*scale+shift)
         self.affine = np.column_stack([np.eye(2)*scale, shift])
         self.freeze = self.crop(self.impact)
@@ -367,12 +402,18 @@ class PortraitReplay:
                       self.length-self.drs["r_bounce"][1], self.side_target, self.side_radius)
         fade = ease(sec, 5.05, 6.10) * (1 - ease(sec, 12.02, 12.29))
         img = cv2.addWeighted(self.freeze, 1-fade, self.dim, fade, 0)
-        scale = self.w/720
+        scale = min(self.w,self.h)/720
         ground(img,cam,self.length)
+        a = self.live_end
+        show_gap = self.gap_label is not None and sec >= a + .66
+        if show_gap:
+            # Only inspect the strip between the decision cards and the footer.
+            # Keep the original pixels to detect the actual strokes at any camera angle.
+            top, bottom = round(self.h * .66), round(self.h * .91)
+            background = img[top:bottom].copy()
         near_first = cam.eye[1] > self.length/2
         wicket(img,cam,0 if near_first else self.length,scale)
         # Fitted flight first. Hold at impact before extending to the stumps.
-        a = self.live_end
         for curve,start,end in zip(self.curves,[a,a+.47],[a+.47,a+.66]):
             if sec < start:
                 break
@@ -390,14 +431,15 @@ class PortraitReplay:
         else:
             wicket(img,cam,self.length,scale)
         ball(img,tip,np.clip(cam.f*BALL_RADIUS_M/depth,3.45*scale,12*scale))
-        if self.gap_label is not None and sec >= a + .66:
+        if show_gap:
             grgb, gmask = self.gap_label
-            gh, gw = grgb.shape[:2]
-            gx = int(np.clip(round(float(tip[0]) + 14 * scale), round(16 * scale), self.w - gw - round(16 * scale)))
-            gy = int(np.clip(round(float(tip[1]) - gh - 12 * scale), round(self.h * .42), round(self.h * .89) - gh))
-            greg = img[gy:gy + gh, gx:gx + gw]
-            galpha = gmask * ease(sec, a + .66, a + .82)
-            greg[:] = grgb * galpha + greg * (1 - galpha)
+            position = gap_label_position(background, img[top:bottom], grgb.shape, round(10 * scale))
+            if position is not None:
+                gx, gy = position
+                gh, gw = grgb.shape[:2]
+                greg = img[top + gy:top + gy + gh, gx:gx + gw]
+                galpha = gmask * ease(sec, a + .66, a + .82)
+                greg[:] = grgb * galpha + greg * (1 - galpha)
         opacity = ease(sec,a,a+.15)
         if 12.02 < sec < 12.29:
             opacity *= min(1.,abs(sec-12.15)/.13)
@@ -412,9 +454,10 @@ class PortraitReplay:
         return img
 
 
-def render_broadcast_drs_video(frames,cal,timing,drs,out_mp4_path,pad_info=None,out_width=1080):
+def render_broadcast_drs_video(frames,cal,timing,drs,out_mp4_path,pad_info=None,out_width=1080,
+                               *, full_pitch=False):
     """Encode a silent 13-second H.264 MP4. Publish only after FFmpeg succeeds."""
-    replay = PortraitReplay(frames,cal,timing,drs,out_width)
+    replay = PortraitReplay(frames,cal,timing,drs,out_width,full_pitch=full_pitch)
     dst = Path(out_mp4_path)
     dst.parent.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dst.parent) as folder:

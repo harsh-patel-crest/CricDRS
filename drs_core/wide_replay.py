@@ -1,4 +1,4 @@
-"""Portrait Wide replay. Read existing evidence without re-running any decision."""
+"""Source-aspect Wide replay. Read existing evidence without re-running any decision."""
 from functools import lru_cache
 from pathlib import Path
 import subprocess
@@ -10,9 +10,10 @@ from imageio_ffmpeg import get_ffmpeg_exe
 from PIL import Image, ImageDraw
 
 from .creases import OFFSET
+from .replay_layout import replay_size
 from .wide_recovery import _registration
 from .metrology import BALL_RADIUS_M, STUMP_CENTER_HALF_W, STUMP_HEIGHT
-from .portrait import (FPS, RED, ball, cards, ease, fixed, ground, label_font,
+from .portrait import (FPS, RED, ball, card_scale, cards, ease, fixed, ground, label_font,
                        path, tube, verdict_color, wicket)
 
 DURATION = 12
@@ -123,8 +124,14 @@ def _card(title, value, width, fill):
 class WideReplay:
     def __init__(self, frames, cal, timing, extra, track=None, width=720):
         if width < 180 or width % 18 or not frames:
-            raise ValueError("Expected video frames and a portrait width divisible by 18")
-        self.w, self.h, self.s = width, width*16//9, width/720
+            raise ValueError("Expected video frames and a short edge divisible by 18")
+        h,w = frames[0].shape[:2]
+        self.w, self.h = replay_size(w,h,width)
+        # Centre the 720 x 1280 measurement diagram. Labels can use extra width.
+        self.s = min(self.w/720,self.h/1280)
+        self.ui = min(width/720,1.4*self.s)
+        self.top = self.h/2-640*self.s
+        self.base_scale = min(self.w/w,self.h/h)
         self.frames, self.cal = frames, cal
         self.fps = float(timing["nominal_fps"])
         self.r = r = extra["reviews"]["wide"]
@@ -197,9 +204,6 @@ class WideReplay:
         axis = axis @ self.registration[:,:2].T + self.registration[:,2]
         self.centre = axis[0]
         self.scale = np.linalg.norm(axis[1]-axis[0])
-        h,w = self.frames[self.idx].shape[:2]
-        self.base_scale = max(self.w/w,self.h/h)
-        self.focus = np.array([axis[[0,2],0].mean(),h*.5])
         self.zoom_scale = max(self.base_scale,min(self.base_scale*5,self.s*self.px/self.scale))
         self.trail = self._observations() if self.provisional else np.empty((0,2))
         self.freeze = self._source(self.idx,0)
@@ -217,11 +221,12 @@ class WideReplay:
         status = verdict_color("wide","UNCERTAIN" if self.r.get("decision") is None else
                                "OUT" if self.status=="WIDE" else "SAFE")
         hand = " / "+self.hand+(" est." if self.r.get("hand_source")=="estimated" else "") if self.hand else ""
-        return [_card("FROM MIDDLE",cm(abs(self.x),self.dx),self.w,color),
-                _card("BALL HEIGHT",cm(self.z,self.dz),self.w,color),
+        size = card_scale(self.w,self.h)
+        return [_card("FROM MIDDLE",cm(abs(self.x),self.dx),size,color),
+                _card("BALL HEIGHT",cm(self.z,self.dz),size,color),
                 _card("ADJUSTED GAP" if self.adjusted and not self.height else "EDGE GAP",
-                      cm(self.clearance,self.edge_margin,True),self.w,color),
-                _card(side.upper()+hand,self.status.title(),self.w,status)]
+                      cm(self.clearance,self.edge_margin,True),size,color),
+                _card(side.upper()+hand,self.status.title(),size,status)]
 
     def _observations(self):
         # Register earlier observations to the freeze frame before drawing
@@ -244,13 +249,17 @@ class WideReplay:
                 points.clear()
         return np.asarray(points+[self.pixel])
 
-    def _affine(self,zoom):
+    def _transform(self,factor,delta):
+        # Clamp intentional zooms and centre any subpixel rounding margin.
         h,w = self.frames[self.idx].shape[:2]
+        margin = np.array([self.w,self.h])-factor*np.array([w,h])
+        shift = np.where(margin>0,margin/2,np.clip(delta,margin,0.))
+        return np.column_stack((np.eye(2)*factor,shift))
+
+    def _affine(self,zoom):
         factor = (1-zoom)*self.base_scale+zoom*self.zoom_scale
-        start = np.array([self.w/2,self.h/2])-self.focus*self.base_scale
         end = self.camera(5).centre-self.centre*self.zoom_scale
-        delta = np.clip((1-zoom)*start+zoom*end,[self.w-w*factor,self.h-h*factor],0.)
-        return np.column_stack((np.eye(2)*factor,delta))
+        return self._transform(factor,zoom*end)
 
     def _source(self,idx,zoom):
         return cv2.warpAffine(self.frames[idx],self._affine(zoom),(self.w,self.h),
@@ -277,17 +286,17 @@ class WideReplay:
         centre_y = (1-zoom)*840 + zoom*760
         return CreaseCamera(np.pi*.5*a, (middle,self.depth,target_z*zoom),
                             self.s*((1-zoom)*self.px+zoom*scale),
-                            np.array([360,centre_y])*self.s)
+                            np.array([self.w/2,self.top+centre_y*self.s]))
 
     def _text(self, im, txt, x, y, size, color=WHITE, bold=False, anchor="lm", limit=None):
         # Cache only the fonts. Text is alpha-composited in its own small rectangle.
-        scale = self.s
+        scale = self.ui
         font = _font(max(5,round(size*scale)),bold)
         if limit and font.getlength(txt) > limit*scale:
             size *= limit*scale/font.getlength(txt)
             font = _font(max(5,round(size*scale)),bold)
         left,top,right,bottom = font.getbbox(txt,anchor=anchor)
-        x,y = round(x*scale), round(y*scale)
+        x,y = round(x),round(y)
         x0,y0 = max(0,x+left-2),max(0,y+top-2)
         x1,y1 = min(self.w,x+right+2),min(self.h,y+bottom+2)
         if x0>=x1 or y0>=y1:
@@ -304,13 +313,6 @@ class WideReplay:
             cv2.line(im,fixed(a+(b-a)*k/n),fixed(a+(b-a)*(k+(.57 if dashed else 1))/n),
                      color,thick,cv2.LINE_AA,4)
 
-    def _crop(self, frame, centre, factor, size):
-        h,w = frame.shape[:2]
-        factor = max(factor, size[0]/w, size[1]/h)
-        delta = np.clip(.5*np.array(size)-np.asarray(centre)*factor,
-                        np.array(size)-factor*np.array([w,h]),0)
-        return cv2.warpAffine(frame,np.column_stack((np.eye(2)*factor,delta)),size),delta,factor
-
     def _live(self,sec):
         # Keep the original footage for deliveries with no supported crossing.
         h,w = self.frames[0].shape[:2]
@@ -318,7 +320,7 @@ class WideReplay:
         start = max(0,end-round(1.1*self.fps))
         i = round(start+(end-start)*min(1,sec/5))
         focus = np.array([w/2,h/2])
-        factor = max(self.w/w,self.h/h)
+        factor = self.base_scale
         if self.diagnostic and sec>=5:
             i = round(end-(end-start)*.67*(1-min(1,(sec-5)/5.6)))
             a = ease(sec,5,5.55)
@@ -326,21 +328,28 @@ class WideReplay:
                 target = _project(self.cal,self.idx,[0.,self.cal["pitch_length_m"]-OFFSET,.6])[0]
                 focus = (1-a)*focus+a*target
             factor *= 1+1.6*a
-        img,_,_ = self._crop(self.frames[i],focus,factor,(self.w,self.h))
-        self._badge(img,self.status,360,1218)
+        affine = self._transform(factor,np.array([self.w/2,self.h/2])-focus*factor)
+        img = cv2.warpAffine(self.frames[i],affine,(self.w,self.h),borderMode=cv2.BORDER_REPLICATE)
+        # Leave the score strip of landscape broadcasts unobstructed.
+        self._badge(img,self.status,360,60 if self.w>self.h else 1218)
         if sec>5.7:
             reason = self.diagnostic.get("reason") or next(iter(self.r.get("reasons",[])),None)
             if reason == "Insufficient moving ball observations across crease window":
                 reason = "Ball could not be tracked through the crease"
-            self._badge(img,reason or "No supported crease crossing",360,1168,WHITE)
+            self._badge(img,reason or "No supported crease crossing",360,
+                        130 if self.w>self.h else 1168,WHITE)
         return img
 
     def _badge(self,img,text,x,y,color=GOLD,size=18,limit=640):
-        font = _font(max(5,round(size*self.s)),True)
-        w = min(limit*self.s,font.getlength(text))*.5+12*self.s
-        h = (size*.5+10)*self.s
-        x0,x1 = round(x*self.s-w),round(x*self.s+w)
-        y0,y1 = round(y*self.s-h),round(y*self.s+h)
+        font = _font(max(5,round(size*self.ui)),True)
+        w = min(limit*self.ui,font.getlength(text))*.5+12*self.ui
+        h = (size*.5+10)*self.ui
+        x = self.w/2+(x-360)*self.ui
+        y = self.top+y*self.s
+        x0,x1 = max(0,round(x-w)),min(self.w,round(x+w))
+        y0,y1 = max(0,round(y-h)),min(self.h,round(y+h))
+        if x0>=x1 or y0>=y1:
+            return
         region = img[y0:y1,x0:x1]
         cv2.addWeighted(region,.12,np.full_like(region,INK),.88,0,region)
         self._text(img,text,x,y,size,color,True,"mm",limit)
@@ -429,26 +438,27 @@ class WideReplay:
                 return
             y0,y1 = cam.project([(self.x,self.depth,z)
                                  for z in (self.z-BALL_RADIUS_M,self.head)])[0][:,1]
-            x = 470*self.s
+            x = self.w/2+110*self.ui
             self._line(img,(x,y0),(x,y1),WHITE)
             for y in (y0,y1):
                 self._line(img,(x-8*self.s,y),(x+8*self.s,y),WHITE)
-            self._badge(img,f"{self.clearance*100:+.0f} cm",576,(y0+y1)/(2*self.s),WHITE,25,147)
+            self._badge(img,f"{self.clearance*100:+.0f} cm",576,
+                        ((y0+y1)/2-self.top)/self.s,WHITE,25,147)
         else:
             edge = self.x - np.sign(self.line)*BALL_RADIUS_M
             left,right = sorted(cam.project([(x,self.depth,0) for x in (edge,self.line)])[0][:,0])
-            y = 630*self.s
+            y = self.top+630*self.s
             self._line(img,(left,y),(right,y),WHITE)
             for x in (left,right):
                 self._line(img,(x,y-8*self.s),(x,y+8*self.s),WHITE)
-                self._line(img,(x,y+8*self.s),(x,735*self.s),WHITE,1,True)
+                self._line(img,(x,y+8*self.s),(x,self.top+735*self.s),WHITE,1,True)
             self._badge(img,f"{self.clearance*100:+.0f} cm",360,580,WHITE,28)
 
     def _labels(self,img,sec,cam):
         if sec>=5:
             if sec<=6.5 or 7.65<=sec<=9.0:
                 for guide,name in self.guides.values():
-                    u = cam.project((guide,self.depth,0))[0][0]/self.s
+                    u = 360+(cam.project((guide,self.depth,0))[0][0]-self.w/2)/self.ui
                     slot = np.clip(u,119,238) if guide<0 else np.clip(u,482,601)
                     self._badge(img,f"{name}  {100*abs(guide):g} cm",slot,913,GOLD,18,208)
                 for (span,color),label,x in zip(self.spans,("Release","Crossing"),(201,519)):
@@ -457,7 +467,7 @@ class WideReplay:
                 if self.height and sec<=6.5:
                     for z,name in ((self.head,"Head"),(self.shoulder,"Shoulder")):
                         if z is not None:
-                            y = cam.project((0,self.depth,z))[0][1]/self.s
+                            y = (cam.project((0,self.depth,z))[0][1]-self.top)/self.s
                             self._badge(img,f"{name} {z*100:.0f} cm",560,y,GOLD,16,205)
             if sec>=9.85:
                 self._measure(img,cam)
@@ -507,7 +517,8 @@ class WideReplay:
             weight = ease(sec,1.85,2.)
             cv2.addWeighted(img,weight,self.freeze,1-weight,0,img)
         # Keep the cards off the striker until the camera has moved closer.
-        cards(img[:round(self.h*.93)],self.sprites,2.42+(sec-2.85)*1.5)
+        card_area = img if self.w>=self.h else img[:max(self.w+1,round(self.h*.93))]
+        cards(card_area,self.sprites,2.42+(sec-2.85)*1.5)
         if sec>=2.:
             self._labels(img,sec,cam)
         return img

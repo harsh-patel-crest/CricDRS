@@ -1,9 +1,10 @@
 # Caught Behind
 
 Run this review after the on-field umpire has established an edge. The runner
-examines carry and keeper control only. It never requests edge confirmation,
-reads audio, consults a webpage or invokes another review. A catch estimate
-does not establish delivery legality or the match decision.
+examines carry and keeper control. It also reports visual evidence of ball
+deflection without changing the umpire's edge decision. It never requests
+edge confirmation, reads audio, consults a webpage or invokes another review.
+A catch estimate does not establish delivery legality or the match decision.
 
 From the project directory with the existing Python dependencies installed, run
 
@@ -31,7 +32,7 @@ or set `--device cpu` or `--device cuda:0`. Use `--check` for JSON only.
 | File | Contents |
 | --- | --- |
 | review.json | Frame numbers starting at zero, source FPS, evidence, catch estimate and reasons |
-| caught_replay.mp4 | Silent quarter-speed synchronized overview and keeper crop |
+| caught_replay.mp4 | Silent split view with automatic 2× bat zoom and synchronized keeper detail |
 | keeper_sequence.png | Six keeper crops with source frame numbers and times |
 
 Exit 0 means the review window is available. The estimate may still be
@@ -45,6 +46,35 @@ as two consecutive triples of horizontal centre, bottom and height in pixels.
 `approach` contains candidate [frame, x, y] points. `detections` contains
 confirming [frame, x, y, confidence] samples. Each keeper observation includes
 the body base, wrist points and ball candidates [x, y, confidence].
+
+## Bat close-up and visual deflection
+
+The replay follows the source aspect ratio with a 720-pixel short edge.
+The left view (top in portrait) magnifies the estimated bat passage. A nearby blade candidate
+helps position the lens when available. Otherwise the runner uses ball
+position and the batter's wrists, with stance as a fallback. The right view (bottom in portrait)
+stays on the keeper. Both views slow from quarter speed to one eighth and
+return together, repeating actual source frames. The report keeps the timing,
+measurements and findings off the video.
+
+- `bat_zoom.frame` is the estimated passage frame. `window` lists the start
+  of the zoom, full magnification, start of release and end in source frames.
+- `visual_edge.observations` records local ball detections, wrist and equipment
+  cues where available, and background displacement. A `patch_candidate` is
+  a short visual match used for framing. It cannot count as a ball detection.
+- `visual_edge.deflection` compares a continuous two-line path to smooth
+  curvature. It needs at least four distinct approach detections including
+  the passage frame, plus three after it. Camera movement, gaps, jitter and
+  ambiguous fits can all lead to an inconclusive result. The signed angle and
+  lateral deviation, when available, describe the 2D image only.
+- `visual_edge.assessment` can be `possible_edge` when a directional change
+  coincides with a nearby blade and a separate shin estimate away from the
+  ball. A nearby pad or unclear equipment yields `possible_pad_contact` or
+  `unattributed_deflection`. Neither `no_clear_deflection` nor `inconclusive`
+  rules out an edge. These experimental cues never override `edge` or
+  `decision`.
+
+## Keeper review
 
 | Catch estimate | Image evidence |
 | --- | --- |

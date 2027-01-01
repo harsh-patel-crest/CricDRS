@@ -32,7 +32,11 @@ class BallOverlayTests(TestCase):
                 video.set(cv2.CAP_PROP_POS_FRAMES, 4)
                 ok, frame = video.read()
                 self.assertTrue(ok)
-                self.assertGreater(frame[552, 281, 1], 100)
+                # The captioned canvas preserves the source aspect ratio.
+                h, w = frame.shape[:2]
+                self.assertAlmostEqual(w, h * 180 / 320, delta=1)
+                self.assertGreater(frame[552, w // 2, 1], 100)
+                self.assertLess(frame[552, w // 2 - 30, 1], 50)
             finally:
                 video.release()
         self.assertFalse(any(f.any() for f in frames))

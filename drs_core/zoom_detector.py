@@ -373,6 +373,11 @@ def elevated_approach(rows, fps, count):
 def detect(video, count, width, height, fps, calibration, ball, pose,
            force=False, manual=None, center=None, landmarks="auto", pitch_length=DEFAULT_PITCH_LENGTH,
            device="auto", ball_input="rgb", delivery_window=None, batter_region=None):
+    # Older callers passed the delivery window and batter region directly after device.
+    if isinstance(ball_input, dict) or ball_input is None:
+        if batter_region is None:
+            batter_region = delivery_window
+        delivery_window, ball_input = ball_input, "rgb"
     if manual is not None and center is not None:
         return Target(manual, np.tile(center, (count, 1)), "manual time and centre")
     if manual is None and not force and not (calibration and ball):

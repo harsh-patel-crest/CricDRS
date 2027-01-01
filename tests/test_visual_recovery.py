@@ -126,4 +126,3 @@ class VisualRecoveryTests(TestCase):
         self.assertEqual(len(base), len(logged))
         self.assertTrue(any("max_gap" in r["reason"] for r in rejects))
         json.dumps(rejects, allow_nan=False)
-

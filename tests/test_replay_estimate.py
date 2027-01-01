@@ -269,4 +269,3 @@ class ReplayEstimateTests(TestCase):
         est_by_f = {p["frame"]: p for p in res["estimated"]}
         self.assertIn(6, est_by_f)
         self.assertAlmostEqual(est_by_f[6]["v"], v_b, delta=6.0)
-

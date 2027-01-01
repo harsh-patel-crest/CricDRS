@@ -15,6 +15,23 @@ from drs_core.zoom_detector import collect
 
 
 class BallInputTests(TestCase):
+    def test_legacy_positional_pose_and_zoom_arguments(self):
+        from drs_core.perception import TwoPassBallPerception
+        from drs_core.zoom_detector import detect
+
+        pose = object()
+        with patch("drs_core.perception.YoloDetector"):
+            detector = TwoPassBallPerception("ball.pt", "pose.pt", None, None, 640, object(), pose)
+        self.assertIs(detector.pose_model, pose)
+        self.assertEqual(detector.ball_input, "rgb")
+
+        region = {"frame": 1}
+        with patch("drs_core.zoom_detector.follow_wicket", side_effect=ValueError("stop")) as follow:
+            with self.assertRaisesRegex(ValueError, "stop"):
+                detect("clip", 5, 320, 180, 30, "cal", "ball", None, False, None, None,
+                       "auto", 20.12, "cpu", {"start": 0, "end": 4}, region)
+        self.assertIs(follow.call_args.args[-1], region)
+
     def test_stack_order_is_previous_current_following(self):
         frames = [np.full((4, 4, 3), value, np.uint8) for value in (10, 20, 30)]
         stacked = stack_ball_frames(*frames)

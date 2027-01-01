@@ -1,1 +1,1 @@
-"""CricDRS experimental single-camera analysis and portrait replay."""
+"""CricDRS experimental single-camera analysis and source-aspect replay."""

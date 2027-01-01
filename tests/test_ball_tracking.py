@@ -49,7 +49,7 @@ class BallRunnerTests(unittest.TestCase):
         writer = cv2.VideoWriter(str(self.clip), cv2.VideoWriter_fourcc(*"MJPG"), 30, (320, 240))
         self.assertTrue(writer.isOpened())
         for i in range(8):
-            writer.write(np.zeros((240, 320, 3), np.uint8))
+            writer.write(np.full((240, 320, 3), 20*i, np.uint8))
         writer.release()
         self.options = ["--out-dir", tmp.name, "--device", "cpu"]
 
@@ -85,6 +85,18 @@ class BallRunnerTests(unittest.TestCase):
             self.assertTrue(cap.read()[1].any())
         finally:
             cap.release()
+
+    def test_ball_only_stacks_adjacent_frames_and_repeats_endpoints(self):
+        (self.root/"best.pt").touch()
+        model = self.detector()
+        code = run_auto.main([str(self.clip), "--ball-only", "--model-dir", str(self.root),
+                              "--ball-input", "3frame", "--check", *self.options])
+        self.assertEqual(code, 0)
+        calls = model.return_value.predict.call_args_list
+        self.assertEqual(len(calls), 8)
+        for i in range(8):
+            expected = [max(0, i-1)*20, i*20, min(7, i+1)*20]
+            np.testing.assert_allclose(calls[i].args[0][0, 0], expected, atol=2)
 
     def test_direct_check_uses_explicit_weights(self):
         weights = self.root/"local.pt"

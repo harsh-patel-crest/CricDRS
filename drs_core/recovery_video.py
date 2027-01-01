@@ -138,7 +138,8 @@ def render_review(frames, fps, cal, report, result, path, fit=None, estimate=Fal
     h,w = frames[0].shape[:2]
     scale = min(720/w, 1000/h)
     W,H = 2*round(w*scale/2), 2*round(h*scale/2)
-    canvas_w = max(560,W)
+    # Include the diagnostic captions in a canvas with the source aspect ratio.
+    canvas_w = 2*round((H+112)*w/(2*h))
     x = (canvas_w-W)//2
     path = Path(path)
     title = "ESTIMATED PATH   /   NO VERDICT" if estimate else f"TRACKING REVIEW   /   {result}"

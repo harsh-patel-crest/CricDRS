@@ -7,7 +7,7 @@ import numpy as np
 
 from .creases import OFFSET, HALF_WIDTH, world_corners, _fit
 from .metrology import STUMP_HEIGHT, icc_stump_world_points
-from .partial_lines import partial_corners, middle_base
+from .partial_lines import partial_corners, middle_base, popping_corners
 
 # Indices 0..11 preserve the model channel order. 12..19 follow world_corners.
 NAMES = tuple(
@@ -38,14 +38,19 @@ class Observation:
     return_slope: float | None = None
 
 
-def observe(frame, index, detections, use_paint=True):
-    """Use heatmap labels unless a measured return and transverse lines disambiguate ends."""
-    h, w = frame.shape[:2]
+def _paint_observations(lines, index, h):
     result = {}
-    lines = partial_corners(frame) if use_paint else {}
     for key, point in lines.items():
         weight = min(1., point.support/6.) / (1. + point.gap/(.025*h))
         result[key] = Observation(point.xy, weight, "line_intersection", (index,), point.return_slope)
+    return result
+
+
+def observe(frame, index, detections, use_paint=True):
+    """Use heatmap labels unless a measured return and transverse lines disambiguate ends."""
+    h, w = frame.shape[:2]
+    lines = partial_corners(frame) if use_paint else {}
+    result = _paint_observations(lines, index, h)
     references = {}
     for key in (12, 13, 16, 17):
         if key in lines and key+2 in lines and key+2 in result:
@@ -251,7 +256,7 @@ def _transforms(gray, motion, anchor, radius, scale):
     return transforms
 
 
-def _consistent_group(poses, motion, shape):
+def _consistent_group(poses, motion, shape, *, single_shot=False):
     """Retain the largest group agreeing in focal length and both wicket projections."""
     # Precompose camera motion once per continuous shot. Rewalking the
     # intervening frames for every pair of fits was cubic in clip length.
@@ -287,6 +292,12 @@ def _consistent_group(poses, motion, shape):
         return {}
     groups.sort(key=lambda g: (-len(g), sum(v["rmse_px"] for v in g.values())))
     primary = groups[0]
+    if single_shot:
+        # Four corners alone need repeated agreement in image space. Similar
+        # camera coordinates cannot resolve competing fits or bridge cuts.
+        if any(len(g)==len(primary) and g.keys().isdisjoint(primary) for g in groups[1:]):
+            return {}
+        return primary
     reference = next(iter(primary.values()))
     # Independent segments may confirm the same fixed camera, but no image
     # measurement or motion transform is carried through a break.
@@ -304,7 +315,7 @@ def _consistent_group(poses, motion, shape):
     return selected
 
 
-def recover(frames, observations, motion, length, fps):
+def recover(frames, observations, motion, length, fps, *, single_shot=False):
     """Collect complementary details, retain direct fits, then lock one focal length."""
     shape = frames[0].shape
     scale = min(1., 640./max(shape[:2]))
@@ -339,7 +350,7 @@ def recover(frames, observations, motion, length, fps):
             if direct:
                 poses[i] = direct
     strong = {i: s for i, s in poses.items() if not s["alignment_only"]}
-    group = _consistent_group(strong or poses, motion, shape)
+    group = _consistent_group(strong or poses, motion, shape, single_shot=single_shot)
     if not group:
         return {}
     focal = float(np.median([s["f"] for s in group.values()]))
@@ -351,6 +362,22 @@ def recover(frames, observations, motion, length, fps):
     reliable = {i: s for i, s in locked.items() if not s["alignment_only"]}
     return reliable or locked
 
+
+
+def recover_popping_creases(frames, motion, length, fps):
+    """Last resort for a landscape broadcast with obscured bowling lines."""
+    h,w = frames[0].shape[:2]
+    if w <= h or len(frames) < 3:
+        return {}
+    observed = [_paint_observations(popping_corners(frame), i, h)
+                for i,frame in enumerate(frames)]
+    # Keep this evidence separate from potentially unrelated stump heatmaps.
+    # Require complete intersections on multiple frames and the normal checks
+    # for uncertainty, camera motion, pose consensus and locked focal length.
+    if sum(bool(row) for row in observed) < 3:
+        return {}
+    poses = recover(frames, observed, motion, length, fps, single_shot=True)
+    return poses if len(poses) >= 3 else {}
 
 
 def quality_report(cal):

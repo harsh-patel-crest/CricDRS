@@ -1,7 +1,7 @@
 """Single, fixed bowler-end view. The umpire has already determined the edge.
 
-All coordinates are original image pixels and frames are zero based. No audio,
-bat contact inference, flight projection or delivery legality check is used.
+All coordinates are original image pixels and frames are zero based. Visual
+deflection evidence is advisory. No audio or delivery legality check is used.
 """
 from collections import deque
 from pathlib import Path
@@ -11,6 +11,7 @@ import cv2
 import numpy as np
 
 from .inference import InferenceDevice, YoloDetector
+from .caught_edge import analyse
 
 
 def frames(video, start=0, end=None):
@@ -376,6 +377,9 @@ def review(video, model_dir, device="auto"):
     rows = follow(video, layout, path, fps, count, pose, model)
     report.update(assess(rows, layout, fps, path))
     focus = path[-1][0]
+    start = max(path[0][0], focus-round(.38*fps))
+    stop = min(count-1, focus+round(.32*fps))
+    report.update(analyse(frames(video, start, stop), layout, path, fps, pose, model))
     report.update(status="review_ready", layout=layout, approach=path, detections=support,
                   observations=rows, approach_frame=focus,
                   window=[max(0, focus-round(.65*fps)), min(count-1, focus+round(1.65*fps))])

@@ -125,9 +125,22 @@ class GateTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Unrecognized"):
                 check_bundle(data, p)
 
+    def test_modified_review_is_rejected_even_with_matching_video(self):
+        import hashlib
+        demo = dict(calibration=self.cal, drs=self.track, review=True, video_sha256="same-video")
+        canonical = json.dumps(demo, sort_keys=True, separators=(",", ":")).encode()
+        with patch("drs_core.bundle.DEMO_DIGESTS", {hashlib.sha256(canonical).hexdigest()}), \
+                patch("drs_core.bundle.video_digest", return_value=demo["video_sha256"]):
+            check_bundle(demo, None)
+            demo["drs"]["impact_frame"] -= 1
+            with self.assertRaisesRegex(ValueError, "Unrecognized"):
+                check_bundle(demo, None)
+
     def test_only_original_demos_are_exempt(self):
         for i in (2, 3):
             p = Path(__file__).parent / "samples" / f"videoplayback-{i}.json"
+            if not p.exists():
+                self.skipTest("Original videoplayback demo bundles are not included in this checkout")
             demo = json.loads(p.read_text(encoding="utf8"))
             with patch("drs_core.bundle.video_digest", return_value=demo["video_sha256"]):
                 check_bundle(demo, None)

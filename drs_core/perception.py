@@ -43,6 +43,9 @@ class TwoPassBallPerception:
         ball_input: str = "rgb",
         pose_detector=None,
     ):
+        # Before three-frame support, the argument after runtime was the pose detector.
+        if not isinstance(ball_input, str) and pose_detector is None:
+            pose_detector, ball_input = ball_input, "rgb"
         self.ball_input = ball_input
         if ball_weights is None:
             from huggingface_hub import hf_hub_download

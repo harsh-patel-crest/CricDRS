@@ -493,7 +493,7 @@ class StumpMetrology:
 
     def calibrate_partial(self, frames, fps, fallback, landmarks, cache):
         """Dense mixed recovery, reusing any heatmaps from the original passes."""
-        from .landmarks import observe, recover
+        from .landmarks import observe, recover, recover_popping_creases
         if "motion" not in cache:
             cache["motion"] = _frame_motion(frames)
         motion = cache["motion"]
@@ -513,6 +513,8 @@ class StumpMetrology:
             observations.append(observe(frame, i, detections,
                                         use_paint=landmarks != "stumps"))
         poses = recover(frames, observations, motion, self.pitch_length_m, fps)
+        if not poses and landmarks != "stumps":
+            poses = recover_popping_creases(frames, motion, self.pitch_length_m, fps)
         if not poses:
             raise TrackingUnavailable("No stable partial landmark solution")
         sparse = len(poses) < 2

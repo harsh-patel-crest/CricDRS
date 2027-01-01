@@ -9,6 +9,7 @@ from imageio_ffmpeg import get_ffmpeg_exe
 from PIL import Image, ImageDraw
 
 from .portrait import FPS, label_font
+from .replay_layout import replay_size
 
 
 DURATION = 13
@@ -33,12 +34,6 @@ def sequence(review):
             yield phase, steps[max(0, min(len(steps)-1, pivot+offset))]
     for _ in range(2*FPS):
         yield "freeze", key
-
-
-def replay_size(width, height, short_edge):
-    """Preserve the decoded orientation and round to even dimensions for YUV 4:2:0."""
-    scale = short_edge / min(width, height)
-    return 2 * round(width * scale / 2), 2 * round(height * scale / 2)
 
 
 def decision_frame(frame, review):

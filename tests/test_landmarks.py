@@ -6,9 +6,66 @@ import cv2
 import numpy as np
 
 from drs_core.camera_recovery import calibrate
-from drs_core.landmarks import (NAMES, Observation, observe, pool, recover, robust_solve,
+from drs_core.landmarks import (NAMES, Observation, observe, pool, recover, recover_popping_creases, robust_solve,
                                 solve_observations, world_points)
-from drs_core.metrology import DEFAULT_PITCH_LENGTH as LENGTH, StumpMetrology
+from drs_core.metrology import DEFAULT_PITCH_LENGTH as LENGTH, StumpMetrology, TrackingUnavailable
+from drs_core.partial_lines import popping_corners
+
+
+class BroadcastCreaseTests(unittest.TestCase):
+    def setUp(self):
+        self.world = world_points(LENGTH)
+        self.eye = np.array([0., -64., 7.2])
+        K = np.array([[15200., 0., 960.], [0., 15200., 540.], [0., 0., 1.]])
+        rotation = cv2.Rodrigues(np.array([np.pi/2+np.arctan2(7.2,79.), 0., 0.]))[0]
+        self.xy = cv2.projectPoints(self.world, rotation, -rotation@self.eye,
+                                    K, None)[0].reshape(-1, 2)
+
+    def paint(self, returns=(12,13,16,17), transverse=True):
+        frame = np.full((1080,1920,3), (65,120,135), np.uint8)
+        for k in returns:
+            a,b = np.rint(self.xy[[k,k+2]]).astype(int)
+            cv2.line(frame, a, 2*b-a, (235,)*3, 5)
+        if transverse:
+            for k in (12,16):
+                a,b = np.rint(self.xy[[k,k+1]]).astype(int)
+                cv2.line(frame,a,b,(170,195,220),2)
+        return frame
+
+    def test_landscape_with_hidden_wickets_and_bowling_lines(self):
+        frame = self.paint()
+        corners = popping_corners(frame)
+        self.assertEqual(set(corners), {12,13,16,17})
+        for key,point in corners.items():
+            np.testing.assert_allclose(point.xy, self.xy[key], atol=2)
+        met = StumpMetrology.__new__(StumpMetrology)
+        met.model_path = Path("unused/model")
+        met.pitch_length_m = LENGTH
+        met.world_pts = self.world[:12]
+        met.detect_keypoints = lambda image: (self.xy[:12],np.zeros(12))
+        frames = [frame]*4
+        cache = {"motion": [None]+[np.eye(2,3)]*3}
+        cal = met.calibrate_partial(frames,30.,None,"auto",cache)
+        self.assertTrue(cal["valid_pose"].all())
+        self.assertFalse(cal["alignment_only"])
+        np.testing.assert_allclose(cal["median_cam_pos"],self.eye,atol=.6)
+        np.testing.assert_allclose(cal["mid_kf"]["reproj_2d"],self.xy[:12],atol=3.)
+        with self.assertRaises(TrackingUnavailable):
+            met.calibrate_partial(frames,30.,None,"stumps",cache)
+
+    def test_no_inference_from_return_tips_or_a_single_end(self):
+        for frame in (self.paint(transverse=False), self.paint([12,13]),
+                      self.paint([12,16,17])):
+            self.assertFalse(popping_corners(frame))
+
+    def test_isolated_or_conflicting_evidence_is_rejected(self):
+        frame = self.paint()
+        blank = np.zeros_like(frame)
+        motion = [None]+[np.eye(2,3)]*2
+        self.assertFalse(recover_popping_creases([frame,blank,frame],motion,LENGTH,30.))
+        self.assertFalse(recover_popping_creases([frame]*3,[None]*3,LENGTH,30.))
+        conflicting = [np.roll(frame,dx,axis=1) for dx in (-60,0,60)]
+        self.assertFalse(recover_popping_creases(conflicting,motion,LENGTH,30.))
 
 
 class LandmarkTests(unittest.TestCase):

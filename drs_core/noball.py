@@ -464,8 +464,9 @@ def analyze(frames, indices, rows, rear, fps):
 def review_clip(video, directory, prefix, args):
     result = dict(video=str(video), folder=str(directory))
     try:
-        default_dir = Path(getattr(args, "cal_model", "downloads/calibration.tflite")).parent
-        models = Path(getattr(args,"model_dir",default_dir))
+        cal_model = getattr(args, "cal_model", None)
+        default_dir = Path(cal_model).parent if cal_model else Path("downloads")
+        models = Path(getattr(args, "model_dir", None) or default_dir)
         pose = Path(getattr(args,"pose_model",None) or models/"yolov8n-pose.pt")
         if not pose.is_file():
             raise ValueError(f"Missing pose checkpoint {pose.name}")
@@ -474,7 +475,7 @@ def review_clip(video, directory, prefix, args):
         rows = {}
         rear = None
         if len(indices) >= 5:
-            rear = rear_reference(frames, Path(getattr(args,"cal_model",models/"calibration.tflite")),
+            rear = rear_reference(frames, Path(cal_model or models/"calibration.tflite"),
                                   args.pitch_length, fps)
             model = YoloDetector(str(pose), runtime, "bowler_pose")
             for i in indices:
