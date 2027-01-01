@@ -7,7 +7,7 @@ from unittest.mock import patch
 import cv2
 import numpy as np
 
-from drs_core.caught_behind import approaches, assess, pair, review, spots
+from drs_core.caught_behind import approaches, assess, ball_windows, detect_ball, pair, review, spots
 from drs_core.caught_edge import analyse, bat_zoom, deflection
 from drs_core.caught_replay import render, screen, views, zoom_strength
 from drs_core.zoom_renderer import Magnifier
@@ -110,6 +110,17 @@ class EdgeTests(unittest.TestCase):
 
 
 class CatchTests(unittest.TestCase):
+    def test_ball_window_keeps_neighbours_outside_review_interval(self):
+        images = [np.full((48, 64, 3), i * 20, np.uint8) for i in range(5)]
+        with patch("drs_core.caught_behind.frames", return_value=iter(enumerate(images))) as source:
+            windows = list(ball_windows("clip", 1, 3))
+        source.assert_called_once_with("clip", 0, 4)
+        self.assertEqual([i for i, _ in windows], [1, 2, 3])
+        with patch("drs_core.caught_behind.YoloDetector") as model:
+            for mode, channels in [("3frame", [40, 60, 80]), ("rgb", [60, 60, 60])]:
+                detect_ball(model, windows[-1][1], 32, 24, 20, mode)
+                np.testing.assert_array_equal(model.predict.call_args.args[0][0, 0], channels)
+
     def test_split_view_orientation(self):
         report = dict(layout=LAYOUT, observations=[], fps=30)
         for w,h in [(640,360),(360,640),(480,360)]:

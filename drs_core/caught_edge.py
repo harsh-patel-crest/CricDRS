@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 
 from .contact import anatomy
+from .ball_input import ball_crop
 
 
 def _striker(image, pose, layout):
@@ -70,7 +71,7 @@ def _match(gray, template, last, h, dt):
         return [l+a+radius, t+b+radius]
 
 
-def _measure(images, layout, path, fps, pose, ball):
+def _measure(images, layout, path, fps, pose, ball, ball_input):
     x, y, h = layout[:3]
     left, top = max(0, round(x-.83*h)), max(0, round(y-1.28*h))
     anchors = {i: (a,b) for i,a,b in path}
@@ -78,11 +79,12 @@ def _measure(images, layout, path, fps, pose, ball):
     background = []
     measurements = []
     last = template = last_detection = None
-    for i, image in images:
+    for i, window in images:
+        image = window[1]
         gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
         shift = _background(gray, background, layout)
         player = _striker(image, pose, layout) if abs(i-cue) <= .2*fps else None
-        tile = image[top:round(y+.38*h), left:round(x+.83*h)]
+        tile = ball_crop(window, 1, (left, top, round(x+.83*h), round(y+.38*h)), ball_input)
         boxes = ball.predict(tile, imgsz=480, conf=.2, verbose=False)[0].boxes
         choices = []
         for (u,v,w,k), score in zip(boxes.xywh.tolist(), boxes.conf.tolist()):
@@ -220,8 +222,8 @@ def deflection(rows, focus, h, fps):
     return dict(result, status="direction_change", reason="Visible change in image direction near passage.")
 
 
-def analyse(images, layout, path, fps, pose, ball):
-    rows = _measure(images, layout, path, fps, pose, ball)
+def analyse(images, layout, path, fps, pose, ball, ball_input="rgb"):
+    rows = _measure(images, layout, path, fps, pose, ball, ball_input)
     zoom = bat_zoom(rows, path, layout, fps)
     focus = zoom["frame"]
     change = deflection(rows, focus, layout[2], fps)

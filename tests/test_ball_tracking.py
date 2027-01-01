@@ -12,6 +12,7 @@ import numpy as np
 import run_auto
 import run_drs_poc
 from drs_core.ball_tracking import draw_trail, track
+from drs_core.ball_input import SMALL_MODEL
 
 
 def point(i, x):
@@ -65,7 +66,8 @@ class BallRunnerTests(unittest.TestCase):
         weights.touch()
         model = self.detector()
         with patch("run_drs_poc.main") as drs, patch("run_zoom.run") as zoom:
-            code = run_auto.main([str(self.clip), "--ball-only", "--model-dir", str(self.root), *self.options])
+            code = run_auto.main([str(self.clip), "--ball-only", "--model-dir", str(self.root),
+                                  "--ball-input", "rgb", *self.options])
         self.assertEqual(code, 0)
         drs.assert_not_called()
         zoom.assert_not_called()
@@ -87,11 +89,11 @@ class BallRunnerTests(unittest.TestCase):
             cap.release()
 
     def test_ball_only_stacks_adjacent_frames_and_repeats_endpoints(self):
-        (self.root/"best.pt").touch()
         model = self.detector()
         code = run_auto.main([str(self.clip), "--ball-only", "--model-dir", str(self.root),
-                              "--ball-input", "3frame", "--check", *self.options])
+                              "--check", *self.options])
         self.assertEqual(code, 0)
+        self.assertEqual(model.call_args.args[0], str(SMALL_MODEL))
         calls = model.return_value.predict.call_args_list
         self.assertEqual(len(calls), 8)
         for i in range(8):
@@ -112,7 +114,8 @@ class BallRunnerTests(unittest.TestCase):
         self.assertFalse(list(self.root.glob("*.mp4")))
 
     def test_missing_weights_and_no_detections(self):
-        options = [str(self.clip), "--model-dir", str(self.root), "--ball-only", *self.options]
+        options = [str(self.clip), "--model-dir", str(self.root), "--ball-only", "--ball-input", "rgb",
+                   *self.options]
         with patch("drs_core.perception.YoloDetector") as model:
             self.assertEqual(run_auto.main(options), 1)
             model.assert_not_called()

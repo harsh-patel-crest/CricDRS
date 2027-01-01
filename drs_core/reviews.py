@@ -31,7 +31,7 @@ def add_delivery_args(parser, *, saved=False):
                        else "Select Wide, Bowled or both (auto).")
     if not saved:
         modes.add_argument("--ball-only", dest="review_mode", action="store_const", const="ball",
-                           help="Track the ball in 2D using only best.pt (same as --review ball)")
+                           help="Track the ball in 2D with the selected ball model (same as --review ball)")
         parser.add_argument("--wicket-mode", choices=("auto", "bails", "led", "contact"), default="auto",
                             help="Select bail separation, LED onset or ball contact for wickets without bails")
         parser.add_argument("--break-frame", type=int, help="Reviewed wicket break, zero-based source frame")

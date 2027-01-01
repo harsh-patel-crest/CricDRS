@@ -17,6 +17,7 @@ if not importlib.util.find_spec("fastapi"):
 from fastapi.testclient import TestClient
 
 import api
+from drs_core.ball_input import SMALL_MODEL
 
 
 class ApiTests(unittest.TestCase):
@@ -27,6 +28,8 @@ class ApiTests(unittest.TestCase):
         self.output = root / "jobs"
         self.models = root / "models"
         self.models.mkdir()
+        self.small = root / SMALL_MODEL.name
+        self.enterContext(patch("drs_core.ball_input.SMALL_MODEL", self.small))
         self.app = api.create_app(output_dir=self.output, model_dir=self.models, device="cpu")
         self.client = self.enterContext(TestClient(self.app))
         clip = root / "test.avi"
@@ -54,7 +57,9 @@ class ApiTests(unittest.TestCase):
         self.fail("Review did not finish")
 
     def test_runout_without_models_and_artifact_access(self):
-        self.assertEqual(self.client.get("/health").json()["missing_models"], list(api.REQUIRED_MODELS))
+        health = self.client.get("/health").json()
+        self.assertEqual(health["missing_models"], ["calibration.tflite", self.small.name])
+        self.assertEqual((health["ball_input"], health["ball_model"]), ("3frame", self.small.name))
         self.assertEqual(self.submit().status_code, 503)
         job = self.finish(self.submit(review="runout", check=True, break_frame=2,
                                       runout_decision="not-out", wicket_box=[5, 10, 4, 44],
@@ -76,11 +81,23 @@ class ApiTests(unittest.TestCase):
     def test_ball_tracking_requires_only_ball_weights(self):
         self.assertEqual(self.submit(review="ball").status_code, 503)
         (self.models/"best.pt").touch()
+        self.assertEqual(self.submit(review="ball").status_code, 503)
+        self.small.touch()
         self.assertEqual(self.submit().status_code, 503)
         self.assertEqual(self.submit(review="ball", shot="played").status_code, 422)
         with patch("drs_core.perception.YoloDetector") as model:
             model.return_value.predict.return_value = [Mock(boxes=None)]
             job = self.finish(self.submit(review="ball", check=True))
+            self.assertEqual(model.call_args.args[0], str(self.small))
+            self.assertEqual(job["result"]["ball_input"], "3frame")
+            np.testing.assert_allclose(model.return_value.predict.call_args_list[1].args[0][0, 0],
+                                       [0, 15, 30], atol=2)
+            self.small.unlink()
+            rgb = self.finish(self.submit(review="ball", ball_input="rgb", check=True))
+            self.assertEqual(Path(model.call_args.args[0]), self.models/"best.pt")
+            self.assertEqual(rgb["result"]["ball_input"], "rgb")
+            np.testing.assert_allclose(model.return_value.predict.call_args_list[-2].args[0][0, 0],
+                                       [60, 60, 60], atol=2)
         self.assertEqual(job["status"], "completed")
         self.assertEqual(job["result"]["reviews"]["ball"]["status"], "unavailable")
         self.assertEqual(list(job["artifacts"]), ["delivery_ball_bundle.json"])
@@ -99,7 +116,8 @@ class ApiTests(unittest.TestCase):
         for params in [dict(width=721), dict(break_frame=1), dict(contact_frame=0),
                        dict(review="runout", runout_decision="out"), dict(pitch_length="nan"),
                        dict(review="auto", wide_passed=True, wicket_event="delivered-ball"),
-                       dict(model_dir="other"), dict(lens="profile.json")]:
+                       dict(model_dir="other"), dict(lens="profile.json"),
+                       dict(ball_input="other"), dict(ball_model="other.pt")]:
             with self.subTest(params=params):
                 self.assertEqual(self.submit(**params).status_code, 422)
         for name, data, code in [("file.py", b"x", 415), ("file.mp4", b"", 422)]:
@@ -123,8 +141,8 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(partial["result"]["reviews"]["runout"]["status"], "unavailable")
 
     def test_bounded_serial_reviews_and_partial_results(self):
-        for name in api.REQUIRED_MODELS:
-            (self.models / name).touch()
+        self.small.touch()
+        (self.models / "calibration.tflite").touch()
         started, release = Event(), Event()
 
         def assess(video, output, args):
@@ -142,6 +160,7 @@ class ApiTests(unittest.TestCase):
                 self.assertEqual(self.submit().status_code, 503)
                 self.assertEqual(run.call_count, 1)
                 args = run.call_args.args[2]
+                self.assertEqual((args.ball_model, args.ball_input), (self.small, "3frame"))
                 self.assertEqual((args.review_mode, args.wide_profile, args.batter_hand, args.device),
                                  ("auto", "odi", "LHB", "cpu"))
             finally:

@@ -5,6 +5,7 @@ from pathlib import Path
 import tempfile
 
 from drs_core.caught_behind import review
+from drs_core.ball_input import add_ball_args, resolve_ball_model
 from drs_core.inference import add_device_argument
 
 
@@ -16,13 +17,18 @@ def main():
                         help="Parent directory for a fresh caught-* review")
     parser.add_argument("--check", action="store_true", help="Write the JSON report only")
     add_device_argument(parser)
+    add_ball_args(parser)
     args = parser.parse_args()
     if not args.video.is_file():
         parser.error(f"Missing video {args.video}")
-    for name in ("yolov8n-pose.pt", "best.pt"):
-        if not (args.model_dir/name).is_file():
-            parser.error(f"Missing local model {args.model_dir/name}")
-    result = review(args.video, args.model_dir, args.device)
+    try:
+        weights, mode = resolve_ball_model(args.ball_model, args.ball_input, args.model_dir)
+    except ValueError as exc:
+        parser.error(str(exc))
+    for path in (args.model_dir/"yolov8n-pose.pt", weights):
+        if not path.is_file():
+            parser.error(f"Missing local model {path}")
+    result = review(args.video, args.model_dir, args.device, ball_model=weights, ball_input=mode)
     args.output.mkdir(parents=True, exist_ok=True)
     folder = Path(tempfile.mkdtemp(prefix="caught-", dir=args.output))
     print(folder.resolve(), flush=True)

@@ -10,11 +10,22 @@ import cv2
 import numpy as np
 
 import run_auto
-from drs_core.ball_input import ball_crop, stack_ball_frames
+from drs_core.ball_input import SMALL_MODEL, ball_crop, resolve_ball_model, stack_ball_frames
 from drs_core.zoom_detector import collect
 
 
 class BallInputTests(TestCase):
+    def test_default_and_custom_checkpoint_pairs(self):
+        self.assertEqual(resolve_ball_model(), (SMALL_MODEL, "3frame"))
+        self.assertEqual(resolve_ball_model(SMALL_MODEL), (SMALL_MODEL, "3frame"))
+        self.assertEqual(resolve_ball_model(mode="rgb", model_dir="local"), (Path("local/best.pt"), "rgb"))
+        self.assertEqual(resolve_ball_model("best.pt")[1], "rgb")
+        self.assertEqual(resolve_ball_model("custom.pt")[1], "rgb")
+        self.assertEqual(resolve_ball_model("custom.pt", "3frame")[1], "3frame")
+        for path, mode in [(SMALL_MODEL, "rgb"), ("best.pt", "3frame")]:
+            with self.assertRaisesRegex(ValueError, "requires --ball-input"):
+                resolve_ball_model(path, mode)
+
     def test_legacy_positional_pose_and_zoom_arguments(self):
         from drs_core.perception import TwoPassBallPerception
         from drs_core.zoom_detector import detect
@@ -86,10 +97,11 @@ class BallInputTests(TestCase):
     def test_auto_runner_forwards_ball_input_to_both_pipelines(self):
         with TemporaryDirectory() as tmp:
             folder = Path(tmp)
-            for name in ("delivery.mp4", "best.pt", "calibration.tflite"):
+            for name in ("delivery.mp4", "calibration.tflite"):
                 (folder/name).touch()
             def unavailable(cmd):
                 self.assertEqual(cmd[cmd.index("--ball-input") + 1], "3frame")
+                self.assertEqual(cmd[cmd.index("--ball-model") + 1], str(SMALL_MODEL))
                 directory = Path(cmd[cmd.index("--out-dir") + 1])
                 data = dict(tracking_result="UNAVAILABLE", drs=None,
                             recovery=dict(stage="incoming flight", failure="No bounce"))
@@ -97,8 +109,9 @@ class BallInputTests(TestCase):
             with patch("run_drs_poc.main", side_effect=unavailable), patch("run_zoom.run") as zoom:
                 zoom.return_value = SimpleNamespace(method="swing", frame=1, partial_approach=False)
                 code = run_auto.main([str(folder/"delivery.mp4"), "--model-dir", str(folder),
-                                      "--out-dir", str(folder), "--ball-input", "3frame", "--check"])
+                                      "--out-dir", str(folder), "--check"])
                 self.assertEqual(code, 2)
                 self.assertEqual(zoom.call_args.args[0].ball_input, "3frame")
+                self.assertEqual(zoom.call_args.args[0].ball_model, SMALL_MODEL)
             report = next(folder.glob("review-*/results.json"))
             self.assertEqual(json.loads(report.read_text())["ball_input"], "3frame")

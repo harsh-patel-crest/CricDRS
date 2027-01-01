@@ -1,6 +1,7 @@
 """Check proposed side-view events with local stump and cricket-ball models."""
 from pathlib import Path
 
+from .ball_input import ball_crop, resolve_ball_model
 from .inference import InferenceDevice, YoloDetector
 from .metrology import StumpMetrology
 from .wicket_break import cues, project_box, same_wicket, tracks
@@ -18,9 +19,9 @@ class WicketModels:
         self.path = Path(folder)/"calibration.tflite" if folder else None
         if cal:
             self.path = Path(cal)
-        self.ball_path = getattr(args, "ball_model", None)
-        if not self.ball_path and self.path:
-            self.ball_path = self.path.with_name("best.pt")
+        self.ball_path, self.ball_input = resolve_ball_model(
+            getattr(args, "ball_model", None), getattr(args, "ball_input", None),
+            self.path.parent if self.path else folder)
         self.device = getattr(args, "device", "auto")
         self.enabled = bool(self.path and self.path.is_file())
         self.contact_available = bool(self.enabled and self.ball_path and Path(self.ball_path).is_file())
@@ -70,10 +71,16 @@ class WicketModels:
             if len(matches) >= 2:
                 return dict(frame=index, end="near" if start == 7 else "far", tops=matches)
 
-    def ball_at(self, frame, box):
+    def ball_at(self, window, position, box):
         x, y, w, h = box
-        left, top = max(0, x-h), max(0, y-h//2)
-        crop = frame[top:top+2*h, left:left+2*h]
+        # The temporal detector needs room for the approach and the departing ball.
+        # Keep the same source rectangle in all channels, including near an edge.
+        side = (3 if self.ball_input == "3frame" else 2) * h
+        left, top = max(0, x-side//2), max(0, y-(side-h)//2)
+        if self.ball_input == "3frame":
+            height, width = window[position].shape[:2]
+            left, top = min(left, max(0, width-side)), min(top, max(0, height-side))
+        crop = ball_crop(window, position, (left, top, left+side, top+side), self.ball_input)
         if self.ball is None:
             self.ball = YoloDetector(str(self.ball_path), InferenceDevice(self.device), "ball")
         boxes = self.ball.predict(crop, imgsz=640, conf=.15, verbose=False)[0].boxes
@@ -141,9 +148,11 @@ class WicketModels:
             reference_height = h
         if spread(later)/after.box[3] - spread(points)/reference_height < .09:
             return
-        before = self.ball_at(frames[prev], prior.box)
+        # The two middle pictures each have both neighbours in the distinct-frame window.
+        window = [frames[i] for i in indices]
+        before = self.ball_at(window, 1, prior.box)
         target = project_box(prior.box, motion[1])
-        ball = self.ball_at(frames[index], target)
+        ball = self.ball_at(window, 2, target)
         if not before or not ball:
             return
         u, v, a, b = target
@@ -152,7 +161,7 @@ class WicketModels:
                 or not v <= ball["y"] <= v+b
                 or abs((before["y"]-y)/h-(ball["y"]-v)/b) > .6):
             return
-        return dict(box=target, cue="ball_contact", ball_model=Path(self.ball_path).name,
+        return dict(box=target, cue="ball_contact", ball_model=self.ball_path.name, ball_input=self.ball_input,
                     ball_track=[dict(frame=prev, **before), dict(frame=index, **ball)], **evidence)
 
     def proposals(self, history, frames, mode, fixed, motion):

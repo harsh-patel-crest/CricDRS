@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 import run_auto
+from drs_core.ball_input import resolve_ball_model
 from drs_core.metrology import DEFAULT_PITCH_LENGTH
 from drs_core.reviews import validate_delivery_args
 
@@ -23,7 +24,6 @@ ROOT = Path(__file__).resolve().parent
 MAX_UPLOAD = 128 * 1024**2
 MAX_DECODED = 2 * 1024**3
 MAX_PENDING = 5
-REQUIRED_MODELS = ("calibration.tflite", "best.pt")
 logger = logging.getLogger(__name__)
 
 
@@ -33,6 +33,8 @@ class ReviewOptions(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     review: Literal["lbw", "wide", "bowled", "auto", "runout", "noball", "ball"] = "lbw"
+    ball_input: Literal["3frame", "rgb"] = Field(
+        "3frame", description="Use the bundled small 3-frame model or the legacy RGB best.pt.")
     check: bool = Field(False, description="Run inference without rendering replay videos")
     width: int = Field(720, ge=180, le=2160, multiple_of=18,
                        description="Replay short edge in pixels. Zoom keeps the source resolution.")
@@ -77,6 +79,7 @@ class ReviewOptions(BaseModel):
     def pipeline_args(self, models: Path, device: str) -> Namespace:
         args = Namespace(review_mode=self.review, model_dir=models, device=device,
                          **self.model_dump(exclude={"review"}))
+        args.ball_model, args.ball_input = resolve_ball_model(mode=self.ball_input, model_dir=models)
         validate_delivery_args(self, args)
         if self.contact_frame is not None and self.first_contact not in ("bat", "pad", "simultaneous"):
             self.error("contact_frame requires a reviewed first_contact")
@@ -190,13 +193,22 @@ def create_app(*, output_dir: Path = ROOT / "output" / "api",
     app = FastAPI(title="CricDRS", lifespan=lifespan,
                   description="Upload one delivery, poll its status URL and download available replays.")
 
-    def missing_models(review="lbw"):
-        required = {"noball": ("yolov8n-pose.pt",), "ball": ("best.pt",)}.get(review, REQUIRED_MODELS)
-        return [name for name in required if not (model_dir / name).is_file()]
+    def missing_models(args):
+        if args.review_mode == "noball":
+            required = [model_dir / "yolov8n-pose.pt"]
+        elif args.review_mode == "runout":
+            return []  # Manual and visual wicket reviews can run without models.
+        elif args.review_mode == "ball":
+            required = [args.ball_model]
+        else:
+            required = [model_dir / "calibration.tflite", args.ball_model]
+        return [path.name for path in required if not path.is_file()]
 
     @app.get("/health")
     async def health():
-        return {"status": "ok", "device": device, "missing_models": missing_models(),
+        args = ReviewOptions().pipeline_args(model_dir, device)
+        return {"status": "ok", "device": device, "missing_models": missing_models(args),
+                "ball_input": args.ball_input, "ball_model": args.ball_model.name,
                 "active_jobs": len(active), "capacity": MAX_PENDING}
 
     @app.post("/jobs", status_code=202)
@@ -211,7 +223,7 @@ def create_app(*, output_dir: Path = ROOT / "output" / "api",
             raise HTTPException(422, "Empty video.")
         if video.size > MAX_UPLOAD:
             raise HTTPException(413, "Maximum upload is 128 MiB.")
-        if options.review != "runout" and (missing := missing_models(options.review)):
+        if missing := missing_models(args):
             raise HTTPException(503, f"Missing model files: {', '.join(missing)}")
         if len(active) >= MAX_PENDING:
             raise HTTPException(503, "Review queue full.", headers={"Retry-After": "30"})

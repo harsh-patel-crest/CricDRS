@@ -381,7 +381,7 @@ def detect(video, count, width, height, fps, calibration, ball, pose,
     if manual is not None and center is not None:
         return Target(manual, np.tile(center, (count, 1)), "manual time and centre")
     if manual is None and not force and not (calibration and ball):
-        raise ValueError("Automatic timing needs calibration.tflite and best.pt. "
+        raise ValueError("Automatic timing needs calibration.tflite and a ball checkpoint. "
                          "Use --model-dir or supply --impact-frame.")
     needs_model = (manual is None and not force) or (center is None and pose)
     runtime = InferenceDevice(device) if needs_model else None

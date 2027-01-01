@@ -12,6 +12,7 @@ import numpy as np
 
 from .inference import InferenceDevice, YoloDetector
 from .caught_edge import analyse
+from .ball_input import ball_crop, resolve_ball_model
 
 
 def frames(video, start=0, end=None):
@@ -150,25 +151,39 @@ def approaches(points, layout, fps):
     return ranked[:4]
 
 
-def detect_ball(model, image, x, y, h):
-    l, t, r, b = region(image.shape, x, y, h*1.16, h*1.16)
-    boxes = model.predict(image[t:b, l:r], imgsz=320, conf=.2, verbose=False)[0].boxes
+def ball_windows(video, start, end):
+    """Keep real neighbours across the review interval, even when sampling at a stride."""
+    stream = frames(video, max(0, start-1), end+1)
+    previous = None
+    current = next(stream, None)
+    while current and current[0] <= end:
+        i, image = current
+        following = next(stream, None)
+        if i >= start:
+            yield i, ((previous or current)[1], image, (following or current)[1])
+        previous, current = current, following
+
+
+def detect_ball(model, window, x, y, h, ball_input):
+    l, t, r, b = region(window[1].shape, x, y, h*1.16, h*1.16)
+    tile = ball_crop(window, 1, (l, t, r, b), ball_input)
+    boxes = model.predict(tile, imgsz=320, conf=.2, verbose=False)[0].boxes
     return [(round(l+a), round(t+c), round(score, 3))
             for (a, c, w, height), score in zip(boxes.xywh.tolist(), boxes.conf.tolist())
             if .009*h < max(w, height) < .115*h]
 
 
-def verify(video, candidates, model, h):
+def verify(video, candidates, model, h, ball_input):
     """Require detections at distinct positions on one moving track."""
     matches = []
     for path in candidates:
         checks = {i: (x, y) for i, x, y in path}
         support = []
-        for i, image in frames(video, min(checks), max(checks)):
+        for i, window in ball_windows(video, min(checks), max(checks)):
             if i not in checks:
                 continue
             x, y = checks[i]
-            for a, b, score in detect_ball(model, image, x, y, h):
+            for a, b, score in detect_ball(model, window, x, y, h, ball_input):
                 if hypot(a-x, b-y) < .055*h:
                     support.append([i, a, b, score])
                     break
@@ -196,7 +211,7 @@ def keeper_pose(pose, image, layout, previous):
     return found[0][1:]
 
 
-def follow(video, layout, path, fps, count, pose, model):
+def follow(video, layout, path, fps, count, pose, model, ball_input):
     """Inspect the keeper independently. No interpolated ball points."""
     _, _, h, u, v, k = layout
     start, x, y = path[-1]
@@ -204,10 +219,10 @@ def follow(video, layout, path, fps, count, pose, model):
     end = min(count-1, start+round(1.25*fps))
     rows = []
     stride = max(1, int(fps/20))
-    for i, image in frames(video, start, end):
+    for i, window in ball_windows(video, start, end):
         if (i-start) % stride:
             continue
-        body, wrists = keeper_pose(pose, image, layout, previous)
+        body, wrists = keeper_pose(pose, window[1], layout, previous)
         if body:
             previous = body
         center = [previous[0], previous[1]-.5*k]
@@ -220,7 +235,7 @@ def follow(video, layout, path, fps, count, pose, model):
             cx, cy = (x+cx)/2, (y+cy)/2
         else:
             cy += .15*k
-        balls = detect_ball(model, image, cx, cy, h)
+        balls = detect_ball(model, window, cx, cy, h, ball_input)
         rows.append(dict(frame=i, body=body, wrists=wrists, balls=balls))
     return rows
 
@@ -339,7 +354,8 @@ def assess(rows, layout, fps, path):
                     estimate, "unresolved"), reasons=reasons)
 
 
-def review(video, model_dir, device="auto"):
+def review(video, model_dir, device="auto", *, ball_model=None, ball_input=None):
+    weights, ball_input = resolve_ball_model(ball_model, ball_input, model_dir)
     cap = cv2.VideoCapture(str(video))
     try:
         fps, count, width, height = [cap.get(prop) for prop in (
@@ -350,6 +366,7 @@ def review(video, model_dir, device="auto"):
         raise ValueError("Cannot read video or its frame rate")
     count = int(count)
     report = dict(review="caught_behind", scope="keeper_catch", video=Path(video).name,
+                  ball_model=weights.name, ball_input=ball_input,
                   fps=fps, frames=count, width=int(width), height=int(height),
                   status="unavailable", decision="INCONCLUSIVE", edge="assumed",
                   reasons=[], carry="unresolved", control="unresolved", reception="unresolved")
@@ -367,19 +384,19 @@ def review(video, model_dir, device="auto"):
     if not candidates:
         report["reasons"].append("No distinct ball approach found.")
         return report
-    model = YoloDetector(str(Path(model_dir)/"best.pt"), runtime, "ball")
-    matches = verify(video, candidates, model, layout[2])
+    model = YoloDetector(str(weights), runtime, "ball")
+    matches = verify(video, candidates, model, layout[2], ball_input)
     if len(matches) != 1:
         report["reasons"].append("Multiple possible deliveries." if matches else
                                  "Could not validate the moving object as a ball.")
         return report
     path, support = matches[0]
-    rows = follow(video, layout, path, fps, count, pose, model)
+    rows = follow(video, layout, path, fps, count, pose, model, ball_input)
     report.update(assess(rows, layout, fps, path))
     focus = path[-1][0]
     start = max(path[0][0], focus-round(.38*fps))
     stop = min(count-1, focus+round(.32*fps))
-    report.update(analyse(frames(video, start, stop), layout, path, fps, pose, model))
+    report.update(analyse(ball_windows(video, start, stop), layout, path, fps, pose, model, ball_input))
     report.update(status="review_ready", layout=layout, approach=path, detections=support,
                   observations=rows, approach_frame=focus,
                   window=[max(0, focus-round(.65*fps)), min(count-1, focus+round(1.65*fps))])

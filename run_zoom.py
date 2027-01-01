@@ -7,6 +7,7 @@ import cv2
 import numpy as np
 
 from drs_core.metrology import DEFAULT_PITCH_LENGTH
+from drs_core.ball_input import add_ball_args, resolve_ball_model
 from drs_core.inference import add_device_argument
 from drs_core.zoom_detector import detect, find_model, from_bundle
 from drs_core.zoom_renderer import Clock, render, visible_after
@@ -34,10 +35,8 @@ def parser():
     ap.add_argument("--landmarks", choices=("auto", "stumps", "creases"), default="auto",
                     help="Use crease fallback, require a wicket lock, or prefer crease framing")
     ap.add_argument("--cal-model", type=Path)
-    ap.add_argument("--ball-model", type=Path)
+    add_ball_args(ap)
     ap.add_argument("--pose-model", type=Path)
-    ap.add_argument("--ball-input", choices=["rgb", "3frame"], default="rgb",
-                    help="Ball detector input mode")
     add_device_argument(ap)
     return ap
 
@@ -78,7 +77,7 @@ def run(args, check=False):
     if manual is not None and not 0 <= manual < n:
         raise ValueError(f"Impact frame must be between 0 and {n-1}.")
     print(f"{video.name} | {w} x {h}, {n} frames at {fps:g} fps", flush=True)
-    ball_input = getattr(args, "ball_input", "rgb")
+    weights, ball_input = resolve_ball_model(args.ball_model, args.ball_input, args.model_dir)
     print(f"[Zoom] Ball input mode: {ball_input}", flush=True)
     if args.bundle:
         target = from_bundle(args.bundle, video, w, h, fps, n)
@@ -87,8 +86,11 @@ def run(args, check=False):
     else:
         def model(path, name):
             return find_model(path, name, video, args.model_dir)
+        ball = None
+        if manual is None and not args.force_zoom:
+            ball = model(weights if args.ball_model or ball_input == "3frame" else None, "best.pt")
         target = detect(video, n, w, h, fps,
-                        model(args.cal_model, "calibration.tflite"), model(args.ball_model, "best.pt"),
+                        model(args.cal_model, "calibration.tflite"), ball,
                         model(args.pose_model, "yolov8n-pose.pt"), args.force_zoom, manual, args.center,
                         args.landmarks, args.pitch_length, getattr(args, "device", "auto"),
                         ball_input=ball_input,

@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 from imageio_ffmpeg import get_ffmpeg_exe
 
-from .ball_input import stack_ball_frames
+from .ball_input import resolve_ball_model, stack_ball_frames
 from .inference import InferenceDevice
 from .perception import TwoPassBallPerception
 from .physics_drs import _extract_candidate_chains
@@ -144,13 +144,12 @@ def render(video, destination, info, points, short_edge):
 def review_clip(video, directory, prefix, args):
     result = dict(video=str(video), folder=str(directory))
     try:
-        folder = getattr(args, "model_dir", Path(__file__).resolve().parents[1]/"downloads")
-        weights = Path(getattr(args, "ball_model", None) or folder/"best.pt")
+        weights, mode = resolve_ball_model(getattr(args, "ball_model", None),
+                                           getattr(args, "ball_input", None), getattr(args, "model_dir", None))
         if not weights.is_file():
             raise FileNotFoundError(f"Missing ball model {weights}")
         runtime = InferenceDevice(args.device)
-        detector = TwoPassBallPerception(ball_weights=str(weights), runtime=runtime,
-                                         ball_input=getattr(args, "ball_input", "rgb"))
+        detector = TwoPassBallPerception(ball_weights=str(weights), runtime=runtime, ball_input=mode)
         info, points = scan(video, detector, args)
         review = dict(status="tracked" if points else "unavailable", model=weights.name)
         result.update(info, ball_input=detector.ball_input, inference=runtime.report, reviews={"ball": review})

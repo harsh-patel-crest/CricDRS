@@ -1,6 +1,36 @@
 """Preprocess ball detector crops for RGB or stacked three-frame input."""
+from pathlib import Path
+
 import cv2
 import numpy as np
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SMALL_MODEL = ROOT / "new-models" / "cricket-ball-yolo26s-p2-3frame.pt"
+
+
+def resolve_ball_model(weights=None, mode=None, model_dir=None):
+    """Pair trusted weights with their input. Unlabelled custom weights retain RGB."""
+    if mode not in (None, "3frame", "rgb"):
+        raise ValueError("Ball input must be 3frame or rgb")
+    if weights is None:
+        if mode == "rgb":
+            return Path(model_dir or ROOT / "downloads") / "best.pt", "rgb"
+        return SMALL_MODEL, "3frame"
+    path = Path(weights)
+    name = path.name.lower()
+    required = "rgb" if name == "best.pt" else None
+    if name.endswith("-3frame.pt"):
+        required = "3frame"
+    if required and mode and required != mode:
+        raise ValueError(f"{path.name} requires --ball-input {required}")
+    return path, mode or required or "rgb"
+
+
+def add_ball_args(parser):
+    parser.add_argument("--ball-model", type=Path, help="Trusted local YOLO checkpoint override")
+    parser.add_argument("--ball-input", choices=("3frame", "rgb"),
+                        help="Default: small 3-frame model. Use rgb for the legacy best.pt model.")
 
 
 def stack_ball_frames(previous, current, following):

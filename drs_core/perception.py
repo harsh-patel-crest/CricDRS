@@ -11,7 +11,7 @@ from __future__ import annotations
 import numpy as np
 import cv2
 from .inference import InferenceDevice, YoloDetector
-from .ball_input import ball_crop
+from .ball_input import ball_crop, resolve_ball_model
 from .metrology import BALL_RADIUS_M, DEFAULT_PITCH_LENGTH, STUMP_HEIGHT, project_box_roi
 
 
@@ -40,19 +40,16 @@ class TwoPassBallPerception:
         imgsz_a: int | None = None,
         imgsz_b: int = 640,
         runtime: InferenceDevice | None = None,
-        ball_input: str = "rgb",
+        ball_input: str | None = None,
         pose_detector=None,
     ):
         # Before three-frame support, the argument after runtime was the pose detector.
-        if not isinstance(ball_input, str) and pose_detector is None:
+        if ball_input is not None and not isinstance(ball_input, str) and pose_detector is None:
             pose_detector, ball_input = ball_input, "rgb"
-        self.ball_input = ball_input
-        if ball_weights is None:
-            from huggingface_hub import hf_hub_download
-            ball_weights = hf_hub_download("ashishgimekar/cricket-ball-yolo", "best.pt")
-        self.ball_weights = ball_weights
+        weights, self.ball_input = resolve_ball_model(ball_weights, ball_input)
+        self.ball_weights = str(weights)
         self.runtime = runtime or InferenceDevice()
-        self.ball_model = YoloDetector(ball_weights, self.runtime, "ball")
+        self.ball_model = YoloDetector(self.ball_weights, self.runtime, "ball")
         self.pose_weights = pose_weights
         self._pose_model = pose_detector
 

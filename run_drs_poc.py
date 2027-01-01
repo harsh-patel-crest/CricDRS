@@ -7,6 +7,7 @@ automatic bounce & impact localization, conditional LBW geometry estimate and re
 import argparse
 from pathlib import Path
 from drs_core.bundle import video_digest
+from drs_core.ball_input import add_ball_args, resolve_ball_model
 from drs_core.lens import profile as lens_profile, rectify
 from drs_core.camera_recovery import calibrate
 from drs_core.recovery import analyze
@@ -33,9 +34,7 @@ def main(argv=None):
     ap.add_argument("--video", required=True, help="Input delivery video (.mp4)")
     ap.add_argument("--cal-model", default="downloads/calibration.tflite", help="Stump keypoint TFLite model")
     ap.add_argument("--cal-fallback", help="Retry rejected poses with this model (default: sibling calibrationLarge.tflite)")
-    ap.add_argument("--ball-model", default=None, help="Ball YOLO weights (e.g. yolo26x.pt; default: HF cricket-ball-yolo)")
-    ap.add_argument("--ball-input", choices=["rgb", "3frame"], default="rgb",
-                    help="Ball detector input mode")
+    add_ball_args(ap)
     ap.add_argument("--pitch-length", type=float, default=DEFAULT_PITCH_LENGTH, help="Pitch length in meters (ICC=20.1168)")
     ap.add_argument("--batter-hand", default=None, choices=["RHB", "LHB"], help="Batter handedness")
     ap.add_argument("--frame-stride", type=int, default=1, help="Pass 1 frame stride (e.g. 2 for 60fps clips)")
@@ -79,8 +78,11 @@ def main(argv=None):
     if args.contact_frame is not None and (args.contact_frame < 0 or args.first_contact not in
                                           ("bat","pad","simultaneous")):
         ap.error("A non-negative contact frame needs a reviewed first interception")
-    if args.ball_model is None and Path("downloads/best.pt").is_file():
-        args.ball_model = "downloads/best.pt"
+    try:
+        weights, args.ball_input = resolve_ball_model(args.ball_model, args.ball_input)
+        args.ball_model = str(weights)
+    except ValueError as exc:
+        ap.error(str(exc))
     if args.width < 180 or args.width % 18:
         ap.error("Width must be a multiple of 18 and at least 180")
     if args.frame_stride < 1 or not 0 < args.pitch_length < float("inf"):
@@ -139,7 +141,7 @@ def review_video(args, report, status, fit=None, estimate=False):
 
 
 def run_delivery(args, t0, json_path, report):
-    ball_input = getattr(args, "ball_input", "rgb")
+    ball_input = args.ball_input
     report["ball_input"] = ball_input
 
     runtime = None

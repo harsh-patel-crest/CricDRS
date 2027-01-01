@@ -28,7 +28,7 @@ calls are experimental and require a continuous side view of the relevant end.
 | --- | --- | --- |
 | Ordinary bails | First visible gap above the seat | Seat changes and a detached piece moves farther away in the next distinct picture |
 | LED | First sustained flash distributed along the shaft | In auto mode, nearby separation at the same wicket is required for a call. Light alone can time a replay |
-| Flexible plastic without bails | First visible ball contact under the chosen local rule | Local `best.pt` detects an approaching ball outside the shaft and then overlapping it. TFLite confirms the tops spread on the next picture |
+| Flexible plastic without bails | First visible ball contact under the chosen local rule | The selected ball model detects an approaching ball outside the shaft and then overlapping it. TFLite confirms the tops spread on the next picture |
 
 When the ball contacts a rigid target without visible movement, the current
 detector can miss it. A single camera cannot establish contact from overlap

@@ -58,6 +58,22 @@ Use short MP4, MOV, M4V, AVI, MKV or WebM files up to 128 MiB. The worker decode
 
 Use **one Uvicorn worker** for this local service. It accepts up to five active jobs and processes them one at a time. The queue is in memory. Resubmit interrupted jobs after a crash. Finished reports and artifacts persist in `output/api/<job_id>` until you remove the directory. The worker deletes its uploaded copy after processing. Set `DRS_OUTPUT_DIR`, `DRS_MODEL_DIR` (default `downloads`) and `DRS_DEVICE` (`auto`, `cpu`, `cuda:0`) before startup to override defaults. The server has no authentication. Keep it on localhost with trusted clips. For shared deployment, add access control, request body limits before multipart parsing, and isolated processing with resource limits.
 
+### Ball model selection
+
+Existing uploads use the small 3-frame model automatically. The server selects the local checkpoint from `ball_input`. Client-supplied `ball_model` paths are rejected. Check `GET /health` for the default checkpoint, input mode and files missing for LBW.
+
+| API query | CLI option | Checkpoint |
+|---|---|---|
+| Omit or use `ball_input=3frame` | Omit or use `--ball-input 3frame` | `new-models/cricket-ball-yolo26s-p2-3frame.pt` |
+| `ball_input=rgb` | `--ball-input rgb` | `downloads/best.pt` |
+
+`DRS_MODEL_DIR` sets the API folder for calibration, pose and legacy RGB weights. The default temporal checkpoint is relative to the project root. A missing required checkpoint returns HTTP 503. There is no automatic switch to RGB.
+
+~~~powershell
+curl.exe -fsS -F "video=@samples/match-v4.mp4" "$base/jobs?review=lbw&batter_hand=RHB"
+curl.exe -fsS -F "video=@samples/match-v4.mp4" "$base/jobs?review=ball&ball_input=rgb"
+~~~
+
 ## Windows GPU setup
 
 Install 64-bit Python 3.12. From the project folder in PowerShell, run the following once with internet access.
@@ -78,19 +94,19 @@ GPU inference covers ball detection, recovery crops, pose and automatic zoom det
 
 ## Ball tracking only
 
-Use a short, continuous clip of one delivery and the trusted local `downloads/best.pt` cricket ball model. This mode runs full-frame detection and follows the strongest consistent moving track in 2D. It skips camera calibration, pose models, 3D fitting, umpiring decisions and zoom.
+Use a short, continuous clip of one delivery and the selected ball model. This mode runs full-frame detection and follows the strongest consistent moving track in 2D. It skips camera calibration, pose models, 3D fitting, umpiring decisions and zoom.
 
 ~~~powershell
 python run_auto.py samples/match-v4.mp4 --ball-only
 python run_auto.py samples --ball-only --check
-python run_drs_poc.py --video samples/match-v4.mp4 --ball-only --ball-model downloads/best.pt
+python run_drs_poc.py --video samples/match-v4.mp4 --ball-only --ball-input rgb
 ~~~
 
-Both runners also accept `--review ball`. With `run_auto.py`, use `--model-dir` to select another folder containing `best.pt`. Open `output/review-*/001-match-v4/match-v4_ball.mp4` for the first example. The silent replay keeps the video frame rate. A gold ring marks the current ball and a mint trail shows recent positions. Gaps stay unconnected. Camera movement and small or blurred balls can disrupt tracking.
+Both runners also accept `--review ball`. Open `output/review-*/001-match-v4/match-v4_ball.mp4` for the first example. The silent replay keeps the video frame rate. A gold ring marks the current ball and a mint trail shows recent positions. Gaps stay unconnected. Camera movement and small or blurred balls can disrupt tracking.
 
 The `*_ball_bundle.json` file lists `points` with zero-based frame numbers, source-pixel centres (`u`, `v`), box dimensions (`bw`, `bh`) and confidence (`conf`). Use `--check` for JSON only. Exit codes are 0 for a track, 1 for a processing error and 2 for unavailable tracking or invalid arguments. An unavailable track produces no replay.
 
-For the API, use the polling loop above with this upload. Check `result.reviews.ball.status` for `tracked` or `unavailable`. Only `best.pt` is required even if `/health` lists a missing calibration model for the default LBW review.
+For the API, use the polling loop above with this upload. Check `result.reviews.ball.status` for `tracked` or `unavailable`. Only the selected ball checkpoint is required even if `/health` lists a missing calibration model for the default LBW review.
 
 ~~~powershell
 $job = curl.exe -fsS -F "video=@samples/match-v4.mp4" "$base/jobs?review=ball" | ConvertFrom-Json
@@ -98,7 +114,7 @@ $job = curl.exe -fsS -F "video=@samples/match-v4.mp4" "$base/jobs?review=ball" |
 
 ## Start with one file or a folder
 
-Put the trusted model files in the project's `downloads` folder. The default LBW review requires `calibration.tflite` and `best.pt`. Keep `calibrationLarge.tflite` and `yolov8n-pose.pt` there too if available. Supply `--model-dir "D:\models"` to use an existing folder, or pass individual files with `--ball-model "D:\models\my-ball.pt"` and `--cal-model "D:\models\my-calibration.tflite"`. Without those flags, `run_auto.py` uses `<model-dir>/best.pt` and `<model-dir>/calibration.tflite`. Use Python with the packages in requirements.txt installed.
+The default LBW review uses the bundled small 3-frame checkpoint and `downloads/calibration.tflite`. Keep `calibrationLarge.tflite` and `yolov8n-pose.pt` in `downloads` too if available. Use `--model-dir` for an alternate calibration, pose and RGB folder, or pass trusted local files with `--cal-model` and `--ball-model`. Install the packages in requirements.txt.
 
 From the project directory, run one of these commands.
 
@@ -118,7 +134,7 @@ python run_auto.py "D:\videos\my-delivery.mp4" --out-dir "D:\reviews" --ball-mod
 python run_auto.py "D:\videos\match-clips" --limit 10 --out-dir "D:\reviews" --check
 ~~~
 
-Use `--ball-input 3frame` only with ball checkpoints trained on three stacked grayscale frames (previous, current, next in B, G, R order). The default `--ball-input rgb` keeps the existing single-color-frame detector input unchanged. The same flag is available on `run_drs_poc.py` and `run_zoom.py` and is forwarded by `run_auto.py` to both pipelines.
+The default detector receives previous, current and next grayscale frames stacked in B, G, R order. `run_auto.py` forwards the selected checkpoint and input mode to both DRS and zoom. The same options work on `run_drs_poc.py`, `run_zoom.py` and the separate `run_caught_behind.py` tool. For custom CLI weights, filenames ending in `-3frame.pt` select temporal input. Other filenames default to RGB for compatibility. Specify `--ball-input 3frame` for a renamed temporal checkpoint. Conflicting input modes for `best.pt` or `*-3frame.pt` are rejected.
 
 ~~~powershell
 python run_auto.py samples --limit 10 --ball-model "new-models\cricket-ball-yolo26s-p2-3frame.pt" --ball-input 3frame
@@ -205,7 +221,7 @@ This check covers only the popping-crease component of [Law 21.5](https://www.lo
 Use `--review runout` for a short, continuous side-on shot of one end. Keep the
 wicket, crease, bat and runner's feet visible before and after the break.
 This mode runs independently of LBW and Zoom. Install `requirements.txt` and
-use the local `calibration.tflite` and `best.pt` checkpoints. The existing `--review auto`
+use local `calibration.tflite` and the selected ball checkpoint. The existing `--review auto`
 continues to handle behind-bowler deliveries.
 
 ~~~powershell
@@ -568,7 +584,7 @@ python run_zoom.py --video "$base\samples\video.mp4" --impact-time 2.58 --center
 python run_zoom.py --video "$base\samples\v1.mp4" --bundle samples/videoplayback-2.json --output output/landscape.mp4
 ~~~
 
-**Models.** Install `python -m pip install -r requirements.txt` for automatic mode. Place trusted calibration.tflite and best.pt in a models or downloads directory inside the project or beside the samples folder. Optionally add yolov8n-pose.pt to refine the framing with hip, knee and ankle locations. You can specify a folder with `--model-dir` or pass individual `--cal-model`, `--ball-model` and `--pose-model` paths. The model search also checks the working directory, the input directory and the project parent for these subdirectories. Only use trusted local model folders. For a model-free run use a matching bundle, or manual time with `--center X Y` and `requirements-render.txt`. The executable uses FFmpeg on PATH or the imageio-ffmpeg binary.
+**Models.** Install `python -m pip install -r requirements.txt` for automatic mode. Use the bundled small model and place trusted calibration.tflite in a models or downloads directory inside the project or beside the samples folder. Optionally add yolov8n-pose.pt to refine the framing with hip, knee and ankle locations. You can specify a folder with `--model-dir` or pass individual `--cal-model`, `--ball-model` and `--pose-model` paths. The model search also checks the working directory, the input directory and the project parent for these subdirectories. Only use trusted local model folders. For a model-free run use a matching bundle, or manual time with `--center X Y` and `requirements-render.txt`. The executable uses FFmpeg on PATH or the imageio-ffmpeg binary.
 
 **Visual controls.** The 2× circular magnifier occupies 90% of the shorter side. Use `--zoom-factor` above 1 through 4 and `--diameter` from 0.1 to 1. The default source window starts 0.58 seconds before and ends up to 0.56 seconds after the target. Use `--before` and `--after` in source seconds. The end can shorten on a pan. The lens ramps over 0.15 seconds of output time with a thin white rim. Set `--fade 0` for instant switching. The minimum speed defaults to 0.2× and can be changed with `--slow-speed` from 0.1 to 1. At 1, playback duration is unchanged. Use `--mute` for silent output.
 
@@ -577,14 +593,14 @@ python run_zoom.py --video "$base\samples\v1.mp4" --bundle samples/videoplayback
 
 ## Full DRS replay on this PC
 
-Use PowerShell from the extracted CricDRS directory. Python 3.14.10 with the dependencies already installed was used for testing. The three-frame checkpoints are in `new-models/`. The default RGB, pose and calibration models belong in `downloads/`.
+Use PowerShell from the extracted CricDRS directory. Python 3.14.10 with the dependencies already installed was used for testing. The three-frame checkpoints are in `new-models/`. The optional RGB, pose and calibration models belong in `downloads/`.
 
 ~~~powershell
 python -m pip install -r requirements-api.txt pytest httpx
 python -B -m pytest -q -rs tests side-umpire-calibration/tests
 $base = "$HOME\Desktop\astra-codebase\CricDRS-portrait-code"
 $models = "$base\downloads"
-python run_drs_poc.py --video "$base\samples\v5.mp4" --cal-model "$models\calibration.tflite" --ball-model "$models\best.pt" --pose-model "$models\yolov8n-pose.pt" --frame-range 22:61 --out-dir output --width 720 --extras
+python run_drs_poc.py --video "$base\samples\v5.mp4" --cal-model "$models\calibration.tflite" --pose-model "$models\yolov8n-pose.pt" --frame-range 22:61 --out-dir output --width 720 --extras
 ~~~
 
 The frame range is inclusive and specific to the v5 test. Omit it for a different short clip. Record from behind the bowler with both wickets visible. The runner loads the whole clip into memory. Use trusted model files. Geometry defaults to RHB and a 20.1168 m pitch. An omitted batter hand remains unconfirmed for LBW. Use `--batter-hand LHB` and `--pitch-length` when needed. Without an explicit ball checkpoint the upstream detector may download one. The optional pose model supplies a rough lower-body region. It cannot confirm pad contact. The camera solver looks for calibrationLarge.tflite beside the main model if poses fail.
@@ -596,7 +612,7 @@ For a fresh environment, install `python -m pip install -r requirements.txt`. Fo
 For a delivery with only a few exposures between bounce and contact, run the following from the project folder.
 
 ~~~powershell
-python run_drs_poc.py --video "$HOME\Downloads\surat-v3.mp4" --landmarks mixed --ball-model downloads/best.pt --pose-model downloads/yolov8n-pose.pt --allow-estimated --width 720
+python run_drs_poc.py --video "$HOME\Downloads\surat-v3.mp4" --landmarks mixed --pose-model downloads/yolov8n-pose.pt --allow-estimated --width 720
 ~~~
 
 The automatic runner enables estimates by default. With `--recovery auto` or `aggressive`, a failed fit triggers an independent search for plausible pitch contacts among the original detections. The search tracks backward from each candidate, checks rising branches forward, and uses the calibrated ball diameter to choose crops and magnification. It verifies short gaps in the incoming track against measured pixels with round-trip optical flow. It counts a repeated exposure or a detection at several scales only once. It stops at invalid camera poses and motion breaks.
@@ -644,7 +660,7 @@ python run_drs_poc.py --video "$HOME\Downloads\surat-v3.mp4" --reference-video "
 
 ## Post-bounce recovery
 
-From this folder with trusted calibration.tflite and best.pt under downloads, run
+From this folder with the bundled small ball model and `downloads/calibration.tflite`, run
 
 ~~~powershell
 python run_drs_poc.py --video samples/v5.mp4 --recovery-debug

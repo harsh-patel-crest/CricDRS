@@ -14,6 +14,7 @@ import run_drs_poc
 from drs_core.runout import scan, crease_centre
 from drs_core.runout_decision import bat_call
 from drs_core.runout_models import WicketModels
+from drs_core.ball_input import SMALL_MODEL
 from drs_core.wicket_break import select_event
 from drs_core.runout_replay import render, replay_size, sequence, FPS, DURATION
 
@@ -302,13 +303,15 @@ class RunoutTests(unittest.TestCase):
     def test_plastic_contact_when_present(self):
         root = Path(__file__).resolve().parents[1]
         clip = root/"samples"/"runout-v2.mp4"
-        if not all(p.is_file() for p in (clip, root/"downloads"/"calibration.tflite", root/"downloads"/"best.pt")):
+        if not all(p.is_file() for p in (clip, root/"downloads"/"calibration.tflite", SMALL_MODEL)):
             self.skipTest("Local sample or models unavailable")
         with TemporaryDirectory() as tmp:
             self.assertEqual(run_auto.main([str(clip),"--review","runout","--out-dir",tmp,"--check"]),0)
             report = json.loads(next(Path(tmp).glob("review-*/results.json")).read_text())
             review = report["clips"][0]["reviews"]["runout"]
             self.assertEqual((review["cue"], review["frame"]), ("ball_contact", 6))
+            self.assertEqual(review["evidence"][0]["ball_model"], SMALL_MODEL.name)
+            self.assertEqual(review["evidence"][0]["ball_input"], "3frame")
             self.assertEqual(review["evidence"][0]["confirmed_on"], 7)
             self.assertEqual([p["frame"] for p in review["evidence"][0]["ball_track"]], [5,6])
             self.assertEqual(review["decision"], "OUT")

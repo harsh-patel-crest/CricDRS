@@ -12,7 +12,7 @@ python -m venv .venv-gpu || exit /b 1
 "%GPU_PY%" -m pip install torch==2.9.1+cu126 torchvision==0.24.1+cu126 --index-url https://download.pytorch.org/whl/cu126 || exit /b 1
 "%GPU_PY%" -m pip install -r requirements.txt || exit /b 1
 "%GPU_PY%" -m pip check || exit /b 1
-"%GPU_PY%" -c "import torch, numpy as np; from drs_core.inference import InferenceDevice; from drs_core.perception import TwoPassBallPerception; d=InferenceDevice('cuda:0'); print(torch.__version__,d.report['gpu']); p=TwoPassBallPerception('downloads/best.pt','downloads/yolov8n-pose.pt',runtime=d); frame=np.zeros((1280,720,3),dtype=np.uint8); p.ball_model.predict(frame,imgsz=960,verbose=False); p.pose_model.predict(frame,imgsz=320,verbose=False); torch.cuda.synchronize()" || exit /b 1
+"%GPU_PY%" -c "import torch, numpy as np; from drs_core.inference import InferenceDevice; from drs_core.perception import TwoPassBallPerception; d=InferenceDevice('cuda:0'); print(torch.__version__,d.report['gpu']); p=TwoPassBallPerception(pose_weights='downloads/yolov8n-pose.pt',runtime=d); frame=np.zeros((1280,720,3),dtype=np.uint8); p.ball_model.predict(frame,imgsz=960,verbose=False); p.pose_model.predict(frame,imgsz=320,verbose=False); torch.cuda.synchronize()" || exit /b 1
 echo GPU checks passed. Run .venv-gpu\Scripts\python.exe run_auto.py "path\to\delivery.mp4" --device cuda:0
 exit /b 0
 :needpython

@@ -6,6 +6,7 @@ from tempfile import mkdtemp
 
 import run_drs_poc
 import run_zoom
+from drs_core.ball_input import add_ball_args, resolve_ball_model
 from drs_core.inference import add_device_argument, InferenceError
 from drs_core.lbw import add_review_args
 from drs_core.reviews import add_delivery_args, validate_delivery_args, WideOptions
@@ -50,14 +51,15 @@ def assess(video, directory, args):
     overlay = directory / f"{stem}_overlay.mp4"
     models = Path(args.model_dir)
     cal = Path(args.cal_model) if getattr(args, "cal_model", None) else models / "calibration.tflite"
-    ball = Path(args.ball_model) if getattr(args, "ball_model", None) else models / "best.pt"
+    ball, ball_input = resolve_ball_model(getattr(args, "ball_model", None),
+                                          getattr(args, "ball_input", None), models)
     missing = [str(p) for p in (cal,ball) if not p.is_file()]
     if missing:
         result["reason"] = "Missing model files " + ", ".join(missing)
-        result["advice"] = "Select the folder containing the checkpoints with --model-dir."
+        result["advice"] = "Check --model-dir for calibration and RGB weights, or specify --ball-model."
         return result
     device = getattr(args, "device", "auto")
-    ball_input = getattr(args, "ball_input", "rgb")
+    result.update(ball_input=ball_input, ball_model=ball.name)
     command = ["--device", device, "--video", str(video), "--out-dir", str(directory), "--cal-model", str(cal),
                "--ball-model", str(ball),
                "--ball-input", ball_input,
@@ -211,11 +213,8 @@ def main(argv=None):
     parser.add_argument("--out-dir", type=Path, default=Path("output"),
                         help="Folder for the new review-* report and output files")
     parser.add_argument("--model-dir", type=Path, default=Path(__file__).resolve().parent/"downloads",
-                        help="Folder containing default calibration.tflite and best.pt models")
-    parser.add_argument("--ball-model", type=Path, default=None,
-                        help="Ball YOLO weights file. Default: <model-dir>/best.pt")
-    parser.add_argument("--ball-input", choices=("rgb", "3frame"), default="rgb",
-                        help="Ball detector input mode")
+                        help="Folder containing calibration, pose and optional legacy RGB models")
+    add_ball_args(parser)
     parser.add_argument("--cal-model", type=Path, default=None,
                         help="Stump/crease calibration model file. Default: <model-dir>/calibration.tflite")
     parser.add_argument("--limit", type=int, default=None,
@@ -229,6 +228,10 @@ def main(argv=None):
                         help="Draw supported illustrative projections on short 3D tracks")
     parser.add_argument("--width", type=int, default=720, help="Short edge in pixels")
     args = parser.parse_args(argv)
+    try:
+        args.ball_model, args.ball_input = resolve_ball_model(args.ball_model, args.ball_input, args.model_dir)
+    except ValueError as exc:
+        parser.error(str(exc))
     validate_delivery_args(parser, args)
     if args.capture_fps is not None and not 0 < args.capture_fps < float("inf"):
         parser.error("--capture-fps must be finite and positive")

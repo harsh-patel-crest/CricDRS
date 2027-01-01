@@ -18,8 +18,8 @@ the delivery and include at least two seconds after the take. Prefer 60 fps
 in good light. Avoid pans, edits and digital zoom. The analysis runs in the
 existing Python environment. The phone supplies the footage.
 
-The default weights are the local `downloads/best.pt` cricket-ball detector
-and `downloads/yolov8n-pose.pt` person pose model. The moving-object search
+The default weights are `new-models/cricket-ball-yolo26s-p2-3frame.pt`
+and `downloads/yolov8n-pose.pt`. Use `--ball-input rgb` for `downloads/best.pt`. The moving-object search
 accepts light and dark balls. Performance across ball types, camera positions
 and lighting has not yet been established.
 
