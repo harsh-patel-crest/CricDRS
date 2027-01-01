@@ -89,10 +89,6 @@ def view_at(sec, real, length, width, height, bounce_distance, side_target=None,
     if sec <= 5.05 or sec >= 12.15:
         return real
     stumps_target = np.array([0., length, .28])
-    if side_target is None:
-        side_target = stumps_target
-    if side_radius is None:
-        side_radius = max(7.7, 1.76 * bounce_distance)
     center = np.array([width * .5, height * .505])
     scale = _orbit_scale(width, height)
     if sec <= 7.1:
@@ -101,12 +97,23 @@ def view_at(sec, real, length, width, height, bounce_distance, side_target=None,
     a = ease(sec, 7.1, 8.75)
     b = ease(sec, 9.32, 10.97)
     through = a - b
-    target = stumps_target * (1 - through) + side_target * through
-    center += [0., height * .025 * through]
+    if side_target is None:
+        # Keep the striker's wicket on the right and frame the bounce and impact.
+        target = stumps_target
+        center += [width * .24 * through, height * .025 * through]
+        yaw = np.pi * (.54 * a + .46 * b)
+        pullback = .75
+    else:
+        target = stumps_target * (1 - through) + side_target * through
+        center += [0., height * .025 * through]
+        yaw = np.pi * (.50 * a + .50 * b)
+        pullback = .55
+    if side_radius is None:
+        side_radius = max(7.7, 1.76 * bounce_distance)
     # Pull back during the turn. The oblique view can span more pixels
     # than either endpoint, particularly for a long post-bounce flight.
-    turn_buffer = .55 * bounce_distance * 4 * a * (1 - a)
-    return orbit(target, np.pi * (.50 * a + .50 * b),
+    turn_buffer = pullback * bounce_distance * 4 * a * (1 - a)
+    return orbit(target, yaw,
                  (length + 20.) * (1 - a) + side_radius * through + 4.5 * b + turn_buffer,
                  5.6 * (1 - a) + 1.18 * through + 2.2 * b,
                  scale * (3050 - 2180 * through - 1875 * b), center)
@@ -318,7 +325,7 @@ def make_gap_label(width, gap_m):
 
 
 class PortraitReplay:
-    def __init__(self, frames, cal, timing, drs, width=1080):
+    def __init__(self, frames, cal, timing, drs, width=1080, *, full_pitch=False):
         if width < 180 or width % 18:
             raise ValueError("Short edge must be a multiple of 18 and at least 180")
         self.frames = frames
@@ -337,9 +344,11 @@ class PortraitReplay:
             raise ValueError("Bounce outside the pitch. Review tracking before rendering.")
         H,W = frames[self.impact].shape[:2]
         self.w, self.h = replay_size(W, H, width)
-        self.side_target, self.side_radius = side_view_framing(
-            self.curves, self.review.future, self.length, self.w, self.h
-        )
+        self.side_target = self.side_radius = None
+        if full_pitch:
+            self.side_target, self.side_radius = side_view_framing(
+                self.curves, self.review.future, self.length, self.w, self.h
+            )
         self.gap_label = None
         if (self.review.basis == "estimated" and not len(self.review.future)
                 and len(self.review.post)):
@@ -421,9 +430,10 @@ class PortraitReplay:
         return img
 
 
-def render_broadcast_drs_video(frames,cal,timing,drs,out_mp4_path,pad_info=None,out_width=1080):
+def render_broadcast_drs_video(frames,cal,timing,drs,out_mp4_path,pad_info=None,out_width=1080,
+                               *, full_pitch=False):
     """Encode a silent 13-second H.264 MP4. Publish only after FFmpeg succeeds."""
-    replay = PortraitReplay(frames,cal,timing,drs,out_width)
+    replay = PortraitReplay(frames,cal,timing,drs,out_width,full_pitch=full_pitch)
     dst = Path(out_mp4_path)
     dst.parent.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dst.parent) as folder:

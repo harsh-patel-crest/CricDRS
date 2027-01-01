@@ -80,13 +80,25 @@ class Track1ReplayTests(TestCase):
         self.assertLess(target[1], 14.0)
         self.assertGreater(radius, 20.0)
 
-    def test_estimated_side_view_fits_the_source_orientation(self):
+    def test_default_side_view_focuses_on_strikers_wicket(self):
+        drs, cal, timing = _make_estimated_bundle()
+        frames = [np.zeros((640, 360, 3), np.uint8)] * 120
+        shot = PortraitReplay(frames, cal, timing, drs, width=360)
+        distance = shot.length - drs["r_bounce"][1]
+        cam = view_at(9, shot.camera, shot.length, shot.w, shot.h, distance,
+                      shot.side_target, shot.side_radius)
+        target = np.array([0., shot.length, .28])
+        np.testing.assert_allclose(cam.project(target)[0], [.74 * shot.w, .53 * shot.h])
+        self.assertAlmostEqual(np.linalg.norm((cam.eye - target)[:2]), 1.76 * distance)
+        self.assertEqual(shot.draw(9).shape, (640, 360, 3))
+
+    def test_full_pitch_side_view_fits_the_source_orientation(self):
         for w, h in [(360, 640), (640, 360), (480, 360)]:
             with self.subTest(size=(w, h)):
                 drs, cal, timing = _make_estimated_bundle()
                 cal["K"][:2, 2] = (w / 2, h / 2)
                 frames = [np.zeros((h, w, 3), np.uint8)] * 120
-                shot = PortraitReplay(frames, cal, timing, drs, width=360)
+                shot = PortraitReplay(frames, cal, timing, drs, width=360, full_pitch=True)
                 self.assertEqual(shot.draw(9).shape, (h, w, 3))
                 self.assertIsNotNone(shot.gap_label)
                 cam = view_at(9, shot.camera, shot.length, w, h,

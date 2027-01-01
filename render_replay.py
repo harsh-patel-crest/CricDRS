@@ -17,6 +17,8 @@ def main():
     parser.add_argument("--bundle", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--width", type=int, default=1080, help="Short edge of the replay in pixels")
+    parser.add_argument("--full-pitch", action="store_true",
+                        help="Frame both wickets in the side view. The default focuses on the striker's wicket.")
     parser.add_argument("--allow-estimated", action="store_true",
                         help="Permit a separate 3D review with no verdict")
     args = parser.parse_args()
@@ -52,7 +54,8 @@ def main():
     finally:
         cap.release()
     frames = rectify(frames,cal.get("lens"))
-    render_broadcast_drs_video(frames, cal, data["timing"], drs, args.output, out_width=args.width)
+    render_broadcast_drs_video(frames, cal, data["timing"], drs, args.output, out_width=args.width,
+                               full_pitch=args.full_pitch)
     print(args.output)
 
 

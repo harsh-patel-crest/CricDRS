@@ -7,6 +7,8 @@ For Wide, Fulltrack/LBW, estimated 3D, No Ball, Run Out and Ball Tracking, `--wi
 sets the short edge. At 720, a 16:9 clip exports at 1280 × 720, a 9:16 clip at
 720 × 1280 and a 4:3 clip at 960 × 720. Zoom retains the source resolution.
 Wide and Fulltrack start with the full frame. Close-ups still focus on the evidence.
+The 3D side view focuses on the striker's wicket and scales with the bounce distance.
+To include both wickets, add `--full-pitch` when re-encoding with `render_replay.py`.
 No Ball and Caught Behind place their synchronized views side by side in landscape
 and stack them in portrait. These layout choices affect rendering only.
 
