@@ -134,7 +134,9 @@ def review_delivery(track, estimate, frames, first, cal, timing, solver, detecto
         for key in ("projection_review","wicket_targets_m","projection_check"):
             estimate.pop(key,None)
         original = dict(estimate)
-        estimate.update(refine_short(original,cal,timing,solver))
+        # The whole-delivery fit already solved both legs together.
+        if "whole_flight" not in estimate:
+            estimate.update(refine_short(original,cal,timing,solver))
         estimate.setdefault("projection_check",dict(status="withheld",reason="No supported joint departure"))
         estimate["batter_hand"] = facts.get("hand")
     flight = track or estimate

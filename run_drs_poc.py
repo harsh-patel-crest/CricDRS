@@ -306,8 +306,40 @@ def run_delivery(args, t0, json_path, report):
     solver = RK4DragPhysicsDRS(pitch_length_m=args.pitch_length, batter_hand=args.batter_hand or "RHB",
                                trim_tail=args.trim_tail, contact_frame=args.contact_frame)
     drs = None
+    args._before_analysis = set(report)
     try:
-        drs, pad_info = analyze(args, met, frames, cal, fps, timing, perc, solver, cands1, frange, report)
+        failure = None
+        try:
+            drs, pad_info = analyze(args, met, frames, cal, fps, timing, perc, solver, cands1, frange, report)
+        except TrackingUnavailable as exc:
+            report["failure"] = str(exc)
+            failure = exc
+        if drs is None:
+            if args.recovery != "off" and args.allow_estimated and profile == "close" and args.contact_frame is None:
+                from drs_core.second_look import second_look
+                drs, pad_info, cands1 = second_look(analyze, args, met, frames, cal, fps, timing, perc, solver,
+                                                    cands1, frange, report, failure)
+                if args.review_mode in ("auto", "wide"):
+                    args._wide_context["candidates"] = cands1
+            elif failure is not None:
+                raise failure
+        elif profile == "close":
+            # Independent comparison. Both fits see the same ball and camera.
+            from drs_core.whole_flight import whole_flight
+            other, reason = whole_flight((report.get("visual") or {}).get("points") or [], cal, timing)
+            report["whole_flight_check"] = (dict(other["whole_flight"], r_bounce=other["r_bounce"],
+                                                 arrival_frame=other["arrival_frame"]) if other
+                                            else dict(status="declined", reason=reason))
+            gap = abs(float(drs["r_bounce"][1])-other["r_bounce"][1]) if other else 0.
+            if (gap > 1. and other["whole_flight"]["status"] == "full"
+                    and not other["whole_flight"].get("turn_refit") and args.allow_estimated
+                    and args.recovery != "off" and args.contact_frame is None):
+                # A strict fit on a few late points can misplace the bounce.
+                report["strict_replaced"] = dict(bounce_y_m=float(drs["r_bounce"][1]), difference_m=gap)
+                report["failure"] = f"Strict track disagrees with the whole delivery by {gap:.1f} m at the bounce"
+                report["estimate"] = other
+                report["image_turn_frame"] = other["image_turn_frame"]
+                drs, pad_info = None, None
     finally:
         if not args.check:
             from drs_core.visual_recovery import record_replay_estimate
@@ -376,7 +408,7 @@ def run_delivery(args, t0, json_path, report):
     skip_estimated_3d = False
     if drs is None and "curves_3d" in report.get("estimate", {}):
         from drs_core.portrait import MAX_ESTIMATED_BOUNCE_MARGIN_M, estimated_bounce_margin_too_high
-        if estimated_bounce_margin_too_high(report["estimate"]):
+        if "whole_flight" not in report["estimate"] and estimated_bounce_margin_too_high(report["estimate"]):
             skip_estimated_3d = True
             margin_y = float(report["estimate"]["bounce_review"]["margin_xy_m"][1])
             report["estimated_3d_skipped"] = (

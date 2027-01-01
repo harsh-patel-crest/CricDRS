@@ -259,6 +259,10 @@ def make_notice(width, review, drs):
         "unverified": "SINGLE CAMERA   /   REVIEW INCONCLUSIVE",
     }[review.basis]
     if review.basis in ("unverified","estimated"):
+        whole = drs.get("whole_flight")
+        if whole:
+            text = ("FULL 3D PATH   /   CONTACT UNVERIFIED" if whole["status"] == "full"
+                    else "3D PATH PART ESTIMATED   /   CONTACT UNVERIFIED")
         label = {"wicket_candidate":"POSSIBLE WICKET CONTACT", "bat_candidate":"POSSIBLE BAT CONTACT",
                  "pad_candidate":"POSSIBLE PAD CONTACT", "ambiguous":"CONTACT ORDER UNCLEAR"}.get(
                      drs.get("contact",{}).get("classification"))
@@ -316,7 +320,7 @@ class PortraitReplay:
         self.curves = [np.array(drs["curves_3d"]["pre_bounce"],float)]
         if len(self.review.post):
             self.curves.append(self.review.post)
-        if not 0 < drs["r_bounce"][1] < self.length:
+        if not 0 < drs["r_bounce"][1] < self.length+.01:
             raise ValueError("Bounce outside the pitch. Review tracking before rendering.")
         self.side_target, self.side_radius = side_view_framing(
             self.curves, self.review.future, self.length, self.w, self.h
