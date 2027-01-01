@@ -31,7 +31,8 @@ class AutoOverlayTests(TestCase):
                     lbw=dict(status="withheld", decision=None, reasons=["Unconfirmed contact"]),
                     recovery=dict(
                         stage="complete",
-                        camera_profile="elevated",
+                        camera_profile="close",
+                        whole_flight_check=dict(status="full", difference_m=1.5, review_required=True),
                         valid_frames=10,
                         total_frames=20,
                         median_rmse_px=1.25,
@@ -55,6 +56,8 @@ class AutoOverlayTests(TestCase):
             self.assertEqual(overlay.name, "delivery_overlay.mp4")
             self.assertEqual(overlay.parent, Path(clip["folder"]))
             self.assertEqual(clip["impact_frame"], 18)
+            self.assertEqual(clip["drs"], "TRACKED")
+            self.assertTrue(clip["whole_flight_check"]["review_required"])
             self.assertEqual(clip["lbw"]["decision"], None)
             self.assertIn(f"Overlay {overlay}", out.getvalue())
             self.assertIn(f"Report saved in {report.resolve()}", out.getvalue())

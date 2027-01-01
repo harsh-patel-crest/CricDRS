@@ -189,7 +189,9 @@ def replay_review(drs, cal, timing=None):
         cards = dict(pitching=pitching,impact="UNKNOWN",wickets=wickets,decision=UMPIRE)
         marker = None
         basis = "estimated"
-        if contact is None and len(post) >= 2:
+        if contact is None and "arrival_frame" in drs:
+            video_frame = int(drs["arrival_frame"])
+        elif contact is None and len(post) >= 2:
             video_frame = _estimate_crease_frame(drs, cal, timing, int(frame), np.asarray(post, float))
     else:
         frame = drs["impact_frame"]

@@ -609,6 +609,12 @@ For a fresh environment, install `python -m pip install -r requirements.txt`. Fo
 
 ## Short flights and missed bounces
 
+For close-camera deliveries, the pipeline fits both sides of the bounce together using at least eight observations. It can use the visible change of direction to refine the bounce and bridge gaps in the detections. An accepted track stays in place. If the two bounce lengths differ by more than 1 m, `whole_flight_check.review_required` flags the discrepancy in the API result and `results.json`.
+
+If tracking fails, the automatic runner can retry without an early cutoff, recheck implausible phone zoom or extend camera tracking. The `second_look` field records the outcome. Only supported retries update the calibration. The direct runner needs `--allow-estimated` for these retries. A reviewed contact frame or `--recovery off` bypasses this stage.
+
+When only an estimate is available, inspect `recovery.estimate.whole_flight` in the bundle. A `completed` path includes an estimated segment. Even a `full` path cannot establish contact or an LBW decision. The 2.5 m bounce-length uncertainty limit still applies to automatic 3D rendering.
+
 For a delivery with only a few exposures between bounce and contact, run the following from the project folder.
 
 ~~~powershell

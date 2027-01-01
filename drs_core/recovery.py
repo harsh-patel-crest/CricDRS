@@ -97,7 +97,8 @@ def analyze(args, met, frames, cal, fps, timing, perc, solver, first, window, re
     # Keep the original mapping for downstream contact/deflection and Wide
     # reviews. Only the delivery fit and its retries use this restricted copy.
     if (window is None and getattr(args, "contact_frame", None) is None
-            and report.get("camera_profile") == "close"):
+            and report.get("camera_profile") == "close"
+            and not getattr(args, "no_delivery_window", False)):
         bound = locate(frames, cal, timing, first)
         if bound:
             report["delivery_window"] = bound

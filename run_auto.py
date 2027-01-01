@@ -126,7 +126,7 @@ def assess(video, directory, args):
         for key in ("calibration_quality","total_frames","duplicates","effective_fps","width","height","valid_frames",
                     "camera_profile","median_rmse_px","candidate_frames","initial_bounce_frame",
                     "cadence","bounce_trials","time_source","batter_region","delivery_window",
-                    "incoming_span","disjoint_paths_rejected","zoom_window"):
+                    "incoming_span","disjoint_paths_rejected","zoom_window","whole_flight_check","second_look"):
             if key in info:
                 result[key] = info[key]
         if data.get("drs"):

@@ -154,4 +154,6 @@ class Track1ReplayTests(TestCase):
         self.assertEqual(MAX_ESTIMATED_BOUNCE_MARGIN_M, 2.5)
         self.assertFalse(estimated_bounce_margin_too_high({"bounce_review": {"margin_xy_m": [0.2, 2.5]}}))
         self.assertTrue(estimated_bounce_margin_too_high({"bounce_review": {"margin_xy_m": [0.2, 2.51]}}))
+        self.assertTrue(estimated_bounce_margin_too_high({
+            "whole_flight": {"status": "completed"}, "bounce_review": {"margin_xy_m": [1.06, 10.93]}}))
         self.assertFalse(estimated_bounce_margin_too_high({}))
