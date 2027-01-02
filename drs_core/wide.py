@@ -190,6 +190,13 @@ def wide(ev, facts, guide, person=Batter(), options=WideOptions(), *, provisiona
                  waist=_compare(p.xyz_m[2], options.waist_height_m,
                                 None if p.margin_z_m is None else p.margin_z_m + BALL_RADIUS_M))
         details["type"] = "full_toss"
+        # This screen uses provisional airborne evidence. A front-foot review
+        # neither establishes nor rules out a waist-high full toss.
+        details["high_full_toss"] = dict(
+            status={"outside": "candidate", "inside": "below"}.get(v["waist"], "withheld"),
+            decision=None, height_m=p.xyz_m[2], waist_m=options.waist_height_m,
+            margin_m=None if p.margin_z_m is None else p.margin_z_m + BALL_RADIUS_M,
+            comparison=v["waist"])
         if v["waist"] != "inside":
             return result("withheld", None, "Possible full toss, check waist height and overriding no-ball")
     if ev.deflection or ev.contact != "unresolved" or (ev.wicket and ev.wicket.motion_frame is not None):

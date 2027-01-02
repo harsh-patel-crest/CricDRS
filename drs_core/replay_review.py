@@ -20,9 +20,13 @@ class ReplayReview:
     video_frame: int | None = None
 
     @property
+    def display_frame(self):
+        return int(self.frame if self.video_frame is None else self.video_frame)
+
+    @property
     def display_cards(self):
         """Keep the legacy model categories separate from the published decision."""
-        if self.basis in ("estimated", "unverified"):
+        if self.basis in ("estimated", "unverified", "conditional"):
             return dict(self.cards, decision="NO DECISION")
         return self.cards
 
@@ -130,38 +134,34 @@ def _automatic_call(drs, cal, cards, frame, point):
     return UMPIRE
 
 
-def _estimate_crease_frame(drs, cal, timing, last_obs, post):
-    """Estimate when an untracked ball reaches the batting crease (video timing only)."""
-    if timing is None or len(post) < 2:
-        return last_obs
-    times = timing.get("t_true")
-    valid = cal.get("valid_pose")
-    if times is None or valid is None or last_obs >= len(times) or last_obs >= len(valid):
-        return last_obs
-    length = float(cal.get("pitch_length_m", DEFAULT_PITCH_LENGTH))
-    gap = length - float(post[-1, 1])
-    if gap <= 0.0:
-        return last_obs
-    v1 = drs.get("v1")
-    if v1 is not None and len(v1) >= 2 and np.isfinite(v1[1]) and float(v1[1]) > 5.0:
-        vy_est = max(5.0, float(v1[1]) * 0.92)
-    else:
-        t_bounce = drs.get("t_bounce_abs")
-        dt_obs = float(times[last_obs]) - float(t_bounce) if t_bounce is not None else 0.0
-        dy_obs = float(post[-1, 1]) - float(post[0, 1])
-        if dt_obs <= 0.0 or dy_obs <= 0.0:
-            return last_obs
-        vy_est = max(5.0, (dy_obs / dt_obs) * 0.92)
-    dt_rem = min(0.65, gap / vy_est)
-    t_target = float(times[last_obs]) + dt_rem
-    t_bounce = drs.get("t_bounce_abs")
-    if t_bounce is not None and np.isfinite(t_bounce):
-        t_target = min(t_target, float(t_bounce) + 0.85)
-    upper = min(len(times), len(valid)) - 1
-    idx = int(np.clip(np.searchsorted(times, t_target), last_obs, upper))
-    while idx > last_obs and not valid[idx]:
-        idx -= 1
-    return idx
+def _observed_post(drs, post, timing):
+    """Whole-flight fits sample uniformly to the estimated arrival, beyond the data."""
+    last = drs["last_observation_frame"]
+    if not drs.get("outgoing_count"):
+        return []
+    end = drs.get("last_observation_time_s")
+    arrival = drs.get("arrival_time_s")
+    timing = timing or {}
+    if end is None:
+        times = timing.get("t_true")
+        if times is not None:
+            end = float(times[last])
+        elif timing.get("effective_fps") and not timing.get("n_duplicates") and not timing.get("cadence"):
+            end = last / timing["effective_fps"]
+    if arrival is None and end is not None:
+        # Older bundles saved the remaining flight time, but no absolute end.
+        arrival = end + drs["whole_flight"].get("unseen_before_batter_s", 0.)
+    if end is None:
+        return [] if drs["whole_flight"].get("unseen_before_batter_s", 0.) > 0 else post
+    if end >= arrival:
+        return post
+    start = drs["t_bounce_abs"]
+    if end <= start or len(post) < 2:
+        return []
+    u = (end-start) / (arrival-start) * (len(post)-1)
+    j = min(int(u), len(post)-2)
+    path = np.asarray(post, float)
+    return np.vstack((path[:j+1], path[j] + (u-j)*(path[j+1]-path[j])))
 
 
 def replay_review(drs, cal, timing=None):
@@ -189,10 +189,11 @@ def replay_review(drs, cal, timing=None):
         cards = dict(pitching=pitching,impact="UNKNOWN",wickets=wickets,decision=UMPIRE)
         marker = None
         basis = "estimated"
-        if contact is None and "arrival_frame" in drs:
-            video_frame = int(drs["arrival_frame"])
-        elif contact is None and len(post) >= 2:
-            video_frame = _estimate_crease_frame(drs, cal, timing, int(frame), np.asarray(post, float))
+        if contact is None:
+            # An estimated arrival may be well into the batter's follow-through.
+            video_frame = int(frame)
+            if drs.get("whole_flight") and len(post):
+                post = _observed_post(drs, post, timing)
     else:
         frame = drs["impact_frame"]
         post, future = curves["post_to_impact"], curves["projected_to_stumps"]
@@ -201,11 +202,14 @@ def replay_review(drs, cal, timing=None):
         basis = "reviewed" if drs.get("lbw",{}).get("decision") else "unverified"
         if drs.get("decision_basis") == "reviewed_demo":
             basis = "demo"
-        elif basis == "unverified":
-            cards["decision"] = UMPIRE
+        else:
+            # A reviewed exclusion (for example a no-ball) can establish a
+            # decision without establishing any physical interception.
             if drs.get("impact_source") != "reviewed_frame":
                 marker = None
                 cards["impact"] = "UNKNOWN"
+        if basis == "unverified":
+            cards["decision"] = UMPIRE
             from .lbw import calibration_error
             camera = calibration_error(cal,drs,contact[0] if contact else frame)
             if camera is not None:

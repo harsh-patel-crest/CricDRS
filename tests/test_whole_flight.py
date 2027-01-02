@@ -38,13 +38,18 @@ class WholeFlightTests(unittest.TestCase):
         self.assertEqual(estimate["whole_flight"]["status"], "full")
         self.assertLess(abs(estimate["r_bounce"][1]-13.), .4)
         self.assertGreater(estimate["curves_3d"]["post_bounce"][-1][1], 19.6)
-        self.assertEqual(replay_review(estimate, cal, timing).video_frame, estimate["arrival_frame"])
+        review = replay_review(estimate, cal, timing)
+        self.assertEqual(review.display_frame, estimate["last_observation_frame"])
+        self.assertLess(review.display_frame, estimate["arrival_frame"])
+        self.assertLess(review.post[-1,1], 19.1)
 
     def test_unseen_departure_is_only_part_estimated(self):
         points, cal, timing = scene(BALL)
         estimate, _ = whole_flight([p for p in points if p["frame"]/30 < .55], cal, timing)
         self.assertEqual(estimate["whole_flight"]["status"], "completed")
         self.assertEqual(estimate["outgoing_count"], 0)
+        self.assertEqual(estimate["curves_3d"]["post_bounce"], [])
+        self.assertLess(estimate["curves_3d"]["pre_bounce"][-1][1], estimate["r_bounce"][1])
 
     def test_ball_after_the_shot_is_ignored(self):
         points, cal, timing = scene(BALL)

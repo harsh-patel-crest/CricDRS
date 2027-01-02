@@ -57,21 +57,20 @@ def _make_estimated_bundle(post_end_y=13.2, margin_y=1.5, n_frames=120, invalid_
 
 
 class Track1ReplayTests(TestCase):
-    def test_video_frame_advances_to_estimated_crease_without_extending_curve(self):
+    def test_video_frame_stops_at_last_observation_without_extending_curve(self):
         drs, cal, timing = _make_estimated_bundle(post_end_y=13.17)
         rev = replay_review(drs, cal, timing)
         self.assertEqual(rev.frame, 75)
         self.assertIsNotNone(rev.video_frame)
-        self.assertGreater(rev.video_frame, rev.frame)
+        self.assertEqual(rev.display_frame, rev.frame)
         self.assertAlmostEqual(float(rev.post[-1, 1]), 13.17, places=2)
         self.assertEqual(len(rev.future), 0)
         self.assertEqual(rev.display_cards["decision"], "NO DECISION")
 
-    def test_video_frame_steps_back_from_invalid_pose(self):
+    def test_later_invalid_pose_does_not_move_freeze(self):
         drs, cal, timing = _make_estimated_bundle(post_end_y=13.17, invalid_after=80)
         rev = replay_review(drs, cal, timing)
-        self.assertLessEqual(rev.video_frame, 79)
-        self.assertGreaterEqual(rev.video_frame, 75)
+        self.assertEqual(rev.display_frame, 75)
 
     def test_side_view_framing_contains_entire_path_and_stumps(self):
         drs, cal, _ = _make_estimated_bundle(post_end_y=13.17)
@@ -115,7 +114,7 @@ class Track1ReplayTests(TestCase):
         frames = [np.zeros((1280, 720, 3), dtype=np.uint8) for _ in range(120)]
         replay = PortraitReplay(frames, cal, timing, drs, width=360)
         self.assertIsNotNone(replay.gap_label)
-        self.assertGreater(replay.impact, 75)
+        self.assertEqual(replay.impact, 75)
         self.assertAlmostEqual(replay.fps, 30.0)
 
         # Full-length track has no gap label.

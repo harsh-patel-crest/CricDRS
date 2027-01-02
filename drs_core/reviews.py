@@ -51,6 +51,14 @@ def add_delivery_args(parser, *, saved=False):
 
 def validate_delivery_args(parser, args):
     validate_wide_args(parser, args)
+    depth = getattr(args, "contact_depth_m", None)
+    sigma = getattr(args, "contact_depth_sigma_m", None)
+    if depth is not None or sigma is not None:
+        if (depth is None or sigma is None or not 0 < depth < args.pitch_length
+                or not 0 < sigma < float("inf") or args.contact_frame is None or args.contact_frame < 0
+                or args.first_contact not in ("bat", "pad", "simultaneous")
+                or args.review_mode not in ("auto", "lbw", "bowled", "wide")):
+            parser.error("Measured depth requires a reviewed interception frame and type, distance within the pitch and positive sigma")
     if args.review_mode in ("noball", "ball") and (
             any(getattr(args, key, "unknown") != "unknown" for key in ("delivery", "first_contact", "shot"))
             or getattr(args, "contact_frame", None) is not None):
@@ -88,8 +96,13 @@ def bowled(ev, facts):
     if ev.issues:
         return _result("unavailable", None, *ev.issues)
     wicket = ev.wicket
-    if not wicket.intersects or wicket.motion_frame is None:
+    if not wicket.intersects:
+        return _result("withheld", None, "Projected path misses the wicket or reaches ground first")
+    if wicket.motion_frame is None:
         return _result("withheld", None, "No corroborated stump movement at ball arrival")
+    if (len(set(wicket.detector_frames)) < 2 or wicket.confirmation_frame is None
+            or wicket.confirmation_frame <= wicket.motion_frame):
+        return _result("withheld", None, "Need distinct approach detections and persistent stump movement")
     details = dict(frame=wicket.motion_frame)
     if facts.wide_reach == "beyond":
         return _result("withheld", None, "Reviewed passage conflicts with wicket movement", **details)

@@ -84,6 +84,8 @@ def load_reference(video, bundle, frames, fps, length, lens, report):
     reference = dict(video_sha256=digest,offset=start,matched_frames=len(valid),
                      max_thumbnail_error=error,source_measured_frames=recovery.get("measured_frames",[]))
     quality = dict(cal["quality"],coverage=float(np.mean(valid)))
+    if "interpolation_error_px" in cal:
+        cal["interpolation_error_px"] = cal["interpolation_error_px"][start:stop]
     report.update(reference=reference,measured_frames=measured,motion_breaks=sorted(cuts),
                   calibration_quality=quality,sparse_calibration=True)
     print(f"[Reference] Verified {len(frames)} frames at source offset {start}",flush=True)

@@ -41,6 +41,31 @@ class DeliveryEvidence:
     wicket: Wicket | None = None
 
 
+def event_summary(track, estimate, facts):
+    """Keep legacy fit endpoints separate from externally confirmed contact."""
+    flight = track or estimate or {}
+    source = flight.get("impact_source")
+    reviewed = bool(track and source == "reviewed_frame" and facts.get("frame") is not None
+                    and facts["frame"] == track["impact_frame"]
+                    and facts.get("first_contact") in ("pad", "bat", "simultaneous"))
+    contact = flight.get("contact") or {}
+    last = flight.get("last_observation_frame")
+    if last is None and estimate and not track:
+        last = max((p["frame"] for p in estimate.get("points", ())
+                    if p.get("source") != "prediction"), default=None)
+    arrival = None
+    if track:
+        last = max((p["frame"] for p in track["inliers"] if p["frame"] <= track["impact_frame"]
+                    and 0 <= p["err_px"] <= 7), default=None)
+        arrival = track["t0_abs"] + track["t_stumps_rel"]
+    return dict(last_observation_frame=last, impact_source=source,
+                contact_frame=facts["frame"] if reviewed else None,
+                contact_type=facts.get("first_contact", "unknown"),
+                contact_status="reviewed" if reviewed else "unconfirmed",
+                deflection_candidate_frame=contact.get("nearest_frame") if contact.get("deflection") else None,
+                projected_wicket_time_s=arrival)
+
+
 def _passage(track, cal, observations):
     # post_to_impact is sampled uniformly in physical time. Never use the
     # uninterrupted extension past the last observation for a Wide.
@@ -75,7 +100,10 @@ def _passage(track, cal, observations):
     # Use the local vertical speed and the actual bracketing exposure gap.
     times = np.linspace(start, end, len(curve))
     vz = np.interp(when, times, np.gradient(curve[:, 2], times))
-    vertical = 2 * hypot(camera, unc["stumps_sigma_z_m"]) + abs(float(vz)) * (b[0]-a[0])/2
+    sigma_z = unc.get("impact_sigma_z_m", unc["stumps_sigma_z_m"])
+    if not isfinite(sigma_z) or sigma_z < 0:
+        return None, "Unresolved vertical uncertainty"
+    vertical = 2 * hypot(camera, max(sigma_z, unc["stumps_sigma_z_m"])) + abs(float(vz)) * (b[0]-a[0])/2
     return Passage(frame, when, xyz, margin, (a[1], b[1]), vertical), None
 
 
@@ -101,9 +129,29 @@ def collect_evidence(track, cal, timing, failure=None):
     # wicket_motion already verifies exposure support, camera continuity,
     # persistent tilt and temporal agreement. It cannot verify bail removal.
     motion = contact.get("wicket_motion") or {}
-    confirmation = min((c["frames"][1] for c in motion.get("changes", ())), default=None)
+    # Recheck the saved motion evidence when a bundle is reviewed again.
+    # Duplicated pictures and detector frames outside this fit cannot confirm a break.
+    if not motion:
+        return DeliveryEvidence(contact=kind, deflection=deflection, passage=passage,
+                                passage_issue=reason, wicket=Wicket((x, y, z), arrival, hit, None, None, (), ()))
+    times, fps = timing["t_true"], timing["effective_fps"]
+    near = tuple(i for t, i in observed if i in motion.get("detector_frames", ())
+                 and abs(t-times[i]) <= 1e-5 and 0 <= arrival-times[i] <= .10)
+    if near and arrival-times[max(near)] > min(.07, 1.6/fps):
+        near = ()
+    changes = []
+    for change in motion.get("changes", ()):
+        pair = change.get("frames", ())[:2]
+        if len(pair) != 2:
+            continue
+        a, b = pair
+        if (near and 0 <= a < b < len(times) and not timing["is_dup"][a] and not timing["is_dup"][b]
+                and -.6/fps <= times[a]-arrival <= 1.6/fps and 0 < times[b]-times[a] <= .08
+                and all(cal["valid_pose"][min(near[0], a):b+1])
+                and not any(min(near[0], a) < i <= b for i in cal.get("motion_breaks", ()))):
+            changes.append(change)
+    confirmation = min((c["frames"][1] for c in changes if c["frames"][0] == motion.get("frame")), default=None)
     wicket = Wicket((x, y, z), arrival, hit, motion.get("frame"), confirmation,
-                    tuple(c["rod"] for c in motion.get("changes", ())),
-                    tuple(motion.get("detector_frames", ())))
+                    tuple(c["rod"] for c in changes), near)
     return DeliveryEvidence(contact=kind, deflection=deflection, passage=passage,
                             passage_issue=reason, wicket=wicket)

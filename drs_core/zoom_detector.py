@@ -24,6 +24,7 @@ class Target:
     centers: np.ndarray
     method: str
     partial_approach: bool = False
+    wicket_heights: np.ndarray | None = None
 
 
 def from_bundle(path, video, width, height, fps, count):
@@ -434,4 +435,5 @@ def detect(video, count, width, height, fps, calibration, ball, pose,
         centers = smooth(bases + sizes[:, None] * offset, fps)
         if not locked:
             method += ", approximate framing"
-    return Target(impact, centers, method, partial_approach=partial)
+    return Target(impact, centers, method, partial_approach=partial,
+                  wicket_heights=sizes if locked else None)

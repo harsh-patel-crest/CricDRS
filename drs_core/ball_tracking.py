@@ -9,26 +9,46 @@ import numpy as np
 from imageio_ffmpeg import get_ffmpeg_exe
 
 from .ball_input import resolve_ball_model, stack_ball_frames
+from .bundle import video_digest
 from .inference import InferenceDevice
 from .perception import TwoPassBallPerception
-from .physics_drs import _extract_candidate_chains
+from .physics_drs import _extract_candidate_chains, MAX_OBSERVATION_GAP
 from .replay_layout import replay_size
 from .zoom_detector import read_frames
 
 
-def track(candidates, fps, short_edge, stride=1):
+def track(candidates, fps, short_edge, stride=1, *, timing=None, target=None):
     """Use the existing motion gates at a common scale, retaining original measurements."""
     scale = 720 / short_edge
     rows = {i: [dict(u=p["u"]*scale, v=p["v"]*scale, frame=i, conf=p["conf"], point=p)
                 for p in points] for i, points in candidates.items()}
-    timing = {"t_true": {i: i/fps for i in rows}}
-    chains = _extract_candidate_chains(rows, timing, max_gap_sec=max(.10, 1.01*stride/fps))
+    if timing is None:
+        timing = {"t_true": {i: i/fps for i in rows}}
+        if target is not None:
+            timing["t_true"][target.frame] = target.frame / fps
+    else:
+        rows = {i: row for i, row in rows.items() if not timing["is_dup"][i]}
+    chains = _extract_candidate_chains(rows, timing, max_gap_sec=max(MAX_OBSERVATION_GAP, 1.01*stride/fps))
+    supported = []
     for chain in chains:
         # A jittering detection on a stationary object is not a flight.
         span = np.ptp([[p["u"], p["v"]] for p in chain], axis=0)
         if np.linalg.norm(span) >= 12 and max(p["conf"] for p in chain) >= .15:
-            return [p["point"] for p in chain]
-    return []
+            points = [p["point"] for p in chain]
+            if target is None:
+                return points
+            # After failed calibration, require the observed track to reach
+            # the independently located striker region around the zoom time.
+            last = points[-1]
+            i = last["frame"]
+            times = timing["t_true"]
+            if not 0 <= times[target.frame]-times[i] <= MAX_OBSERVATION_GAP:
+                continue
+            size = target.wicket_heights[i]
+            offset = np.abs(np.subtract([last["u"], last["v"]], target.centers[i]))
+            if 0 < size < np.inf and np.all(offset <= 2.5*size):
+                supported.append(points)
+    return supported[0] if len(supported) == 1 else []
 
 
 def _frame_windows(cap):
@@ -36,8 +56,9 @@ def _frame_windows(cap):
     ok, current = cap.read()
     previous = current
     while ok:
+        timestamp = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000.
         ok, following = cap.read()
-        yield previous, current, following if ok else current
+        yield previous, current, following if ok else current, timestamp
         previous, current = current, following
 
 
@@ -49,17 +70,21 @@ def scan(video, detector, args):
             raise ValueError("Use an inclusive --frame-range start:end with 0 <= start <= end")
     stride = getattr(args, "frame_stride", 1)
     candidates = {}
+    timestamps, repeated = [], []
     count = 0
     cap = cv2.VideoCapture(str(video))
     try:
         fps = cap.get(cv2.CAP_PROP_FPS)
         if not 0 < fps < float("inf"):
             fps = 30.
-        for previous, image, following in _frame_windows(cap):
+        for previous, image, following, stamp in _frame_windows(cap):
             if not count:
                 height, width = image.shape[:2]
             i = count
             count += 1
+            timestamps.append(stamp)
+            repeated.append(i > 0 and np.array_equal(previous[::8, ::8], image[::8, ::8])
+                            and np.array_equal(previous, image))
             if i < start or (end is not None and i > end) or (i-start) % stride:
                 continue
             if (i-start) % (20*stride) == 0:
@@ -77,10 +102,16 @@ def scan(video, detector, args):
         cap.release()
     if not count:
         raise ValueError("Cannot decode the input video")
-    points = track(candidates, args.capture_fps or fps, min(width, height), stride)
+    rate = args.capture_fps or fps
+    clock = np.asarray(timestamps)
+    if args.capture_fps or not np.isfinite(clock).all() or not np.all(np.diff(clock) > 0):
+        clock = np.arange(count)/rate
+    timing = dict(t_true=clock-clock[0], is_dup=np.asarray(repeated), effective_fps=rate)
+    points = track(candidates, rate, min(width, height), stride, timing=timing,
+                   target=getattr(args, "approach_target", None))
     info = dict(width=width, height=height, fps=fps, total_frames=count,
                 candidate_frames=len(candidates), tracked_frames=len(points))
-    return info, points
+    return info, points, timing
 
 
 def draw_trail(image, index, points, scale, length):
@@ -118,6 +149,23 @@ def draw_trail(image, index, points, scale, length):
         cv2.circle(image, (cx, cy), radius, gold, stroke+1, cv2.LINE_AA)
 
 
+def possible_bounce(points, info, timing):
+    """Only flag an image-space turn when descent is followed by ascent."""
+    from .trajectory_2d import build_trajectory
+    visual = dict(points=[dict(p, confidence=p["conf"]) for p in points])
+    path = build_trajectory(visual, timing, info["width"], info["height"])
+    turn = path["bounce_frame"]
+    if turn is None:
+        return None
+    measured = [p for p in path["points"] if not p["interpolated"]]
+    before = [p["v"] for p in measured if p["frame"] < turn]
+    after = [p["v"] for p in measured if p["frame"] > turn]
+    at = next(p["v"] for p in measured if p["frame"] == turn)
+    if before and after and at > max(np.median(before), np.median(after)):
+        return turn
+    return None
+
+
 def render(video, destination, info, points, short_edge):
     width, height = replay_size(info["width"], info["height"], short_edge)
     scale = short_edge / min(info["width"], info["height"])
@@ -150,8 +198,12 @@ def review_clip(video, directory, prefix, args):
             raise FileNotFoundError(f"Missing ball model {weights}")
         runtime = InferenceDevice(args.device)
         detector = TwoPassBallPerception(ball_weights=str(weights), runtime=runtime, ball_input=mode)
-        info, points = scan(video, detector, args)
+        info, points, timing = scan(video, detector, args)
         review = dict(status="tracked" if points else "unavailable", model=weights.name)
+        if points:
+            review["possible_bounce_frame"] = possible_bounce(points, info, timing)
+            if getattr(args, "approach_target", None) is not None:
+                review["status"] = "candidate"
         result.update(info, ball_input=detector.ball_input, inference=runtime.report, reviews={"ball": review})
         if not points:
             review["reason"] = "No consistent moving ball track found"
@@ -160,7 +212,8 @@ def review_clip(video, directory, prefix, args):
             render(video, replay, info, points, args.width)
             review["replay"] = str(replay)
         path = directory / f"{prefix}_ball_bundle.json"
-        path.write_text(json.dumps(dict(result, points=points), indent=2, allow_nan=False), encoding="utf8")
+        path.write_text(json.dumps(dict(result, points=points, video_sha256=video_digest(video)),
+                                   indent=2, allow_nan=False), encoding="utf8")
         result["bundle"] = str(path)
         print("[Ball]", review["status"].upper(), len(points), "tracked frames |", review.get("replay", path))
     except Exception as exc:

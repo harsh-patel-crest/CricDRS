@@ -280,13 +280,13 @@ def make_notice(width, review, drs):
         "estimated": "ESTIMATED 3D   /   CONTACT UNVERIFIED",
         "demo": "REVIEWED DEMO   /   ESTIMATED IMPACT",
         "reviewed": "MODEL RESULT   /   REVIEWED INPUTS",
-        "conditional": "AUTO ESTIMATE   /   ASSUMES LEGAL BALL",
+        "conditional": "CONTACT UNVERIFIED   /   NO LBW CALL",
         "unverified": "SINGLE CAMERA   /   REVIEW INCONCLUSIVE",
     }[review.basis]
     if review.basis in ("unverified","estimated"):
         whole = drs.get("whole_flight")
         if whole:
-            text = ("FULL 3D PATH   /   CONTACT UNVERIFIED" if whole["status"] == "full"
+            text = ("ESTIMATED 3D PATH   /   CONTACT UNVERIFIED" if whole["status"] == "full"
                     else "3D PATH PART ESTIMATED   /   CONTACT UNVERIFIED")
         label = {"wicket_candidate":"POSSIBLE WICKET CONTACT", "bat_candidate":"POSSIBLE BAT CONTACT",
                  "pad_candidate":"POSSIBLE PAD CONTACT", "ambiguous":"CONTACT ORDER UNCLEAR"}.get(
@@ -349,7 +349,7 @@ class PortraitReplay:
         self.drs = drs
         self.length = float(cal.get("pitch_length_m", DEFAULT_PITCH_LENGTH))
         self.review = replay_review(drs, cal, timing)
-        self.impact = int(self.review.video_frame if self.review.video_frame is not None else self.review.frame)
+        self.impact = self.review.display_frame
         if not 0 <= self.impact < len(frames):
             raise ValueError("Impact frame is outside the input video")
         self.fps = float(timing["nominal_fps"])
@@ -367,9 +367,8 @@ class PortraitReplay:
                 self.curves, self.review.future, self.length, self.w, self.h
             )
         self.gap_label = None
-        if (self.review.basis == "estimated" and not len(self.review.future)
-                and len(self.review.post)):
-            gap_m = self.length - float(self.review.post[-1, 1])
+        if self.review.basis == "estimated" and not len(self.review.future):
+            gap_m = self.length - float(self.curves[-1][-1, 1])
             if gap_m > 0.5:
                 self.gap_label = make_gap_label(width, gap_m)
         self.sprites = [make_card(k, self.review.display_cards[k].upper(), card_scale(self.w,self.h))

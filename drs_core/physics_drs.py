@@ -156,6 +156,15 @@ def compute_true_frame_timing(frames: list[np.ndarray], nominal_fps: float,
     }
 
 
+def exposure_interval(timing, frame):
+    """Conservative local spacing for a reviewed event between distinct pictures."""
+    times = np.asarray(timing["t_true"])
+    valid = np.flatnonzero(~np.asarray(timing["is_dup"], bool))
+    j = int(np.searchsorted(valid, frame))
+    gaps = [abs(times[i]-times[frame]) for i in valid[max(0, j-1):j+2] if i != frame]
+    return max(gaps, default=1./timing["effective_fps"])
+
+
 def integrate_rk4_drag(
     r0: np.ndarray,
     v0: np.ndarray,
@@ -396,12 +405,20 @@ class RK4DragPhysicsDRS:
         batter_hand: str = "RHB",
         trim_tail: bool = False,
         contact_frame: int | None = None,
+        contact_depth_m: float | None = None,
+        contact_depth_sigma_m: float | None = None,
     ):
         self.pitch_length_m = pitch_length_m
         self.k_d = k_d
         self.batter_hand = batter_hand.upper()
         self.trim_tail = trim_tail
         self.contact_frame = contact_frame
+        self.measured_depth = None
+        if contact_depth_m is not None or contact_depth_sigma_m is not None:
+            if (contact_frame is None or contact_depth_m is None or contact_depth_sigma_m is None
+                    or not 0 < contact_depth_m < pitch_length_m or not 0 < contact_depth_sigma_m < np.inf):
+                raise ValueError("Invalid measured depth, uncertainty or missing contact frame")
+            self.measured_depth = dict(target_from_stumps_m=contact_depth_m, depth_sigma_m=contact_depth_sigma_m)
 
     def _fit_pre_subset(
         self,
@@ -588,6 +605,10 @@ class RK4DragPhysicsDRS:
             if t_true[self.contact_frame] <= t0_abs + tb_est:
                 raise TrackingUnavailable("Reviewed contact precedes the fitted bounce")
             all_cands = {i: row for i, row in all_cands.items() if i <= self.contact_frame}
+            if self.measured_depth:
+                if contact_constraint is not None:
+                    raise TrackingUnavailable("Conflicting contact depth constraints")
+                contact_constraint = dict(self.measured_depth, time_s=float(t_true[self.contact_frame]))
 
         # 1) Gather all unique-frame pre-bounce inliers within 7 px of pre_fit
         pre_inliers = []
@@ -746,7 +767,7 @@ class RK4DragPhysicsDRS:
 
         # 6) Symmetric PSD Jacobian Covariance Propagation
         cov_info = self._compute_stump_covariance(sol, p_opt, len(uvs_all)*2,
-                                                 tb+t_imp_post, timing["effective_fps"])
+                                                 tb+t_imp_post, exposure_interval(timing, impact_frame))
 
         if not sol.success or t0_abs + tb + t_imp_post > t_true[-1] + .5 / timing["effective_fps"]:
             raise TrackingUnavailable("Unconverged fit or impact beyond the video")
@@ -816,6 +837,11 @@ class RK4DragPhysicsDRS:
             },
         }
 
+        if self.measured_depth:
+            residual = result["impact_dist_from_stumps_m"] - self.measured_depth["target_from_stumps_m"]
+            if abs(residual) > 3*self.measured_depth["depth_sigma_m"]:
+                raise TrackingUnavailable("Reviewed depth conflicts with fitted contact")
+            result["measured_depth"] = dict(self.measured_depth, residual_m=residual)
         if "recovered_bracket" in pre_fit:
             result["recovered_bracket"] = list(pre_fit["recovered_bracket"])
         # Retain the same timing and release evidence for an optional contact refit.
@@ -870,7 +896,7 @@ class RK4DragPhysicsDRS:
         return np.array([r_st[0], r_st[2]], dtype=np.float64)
 
     def _compute_stump_covariance(self, sol, p_opt: np.ndarray, data_rows=None,
-                                  contact_time=None, fps=None) -> dict:
+                                  contact_time=None, interval_s=0.) -> dict:
         J = sol.jac
         data = sol.fun[:data_rows]
         dof = max(1, len(data) - len(p_opt))
@@ -883,10 +909,10 @@ class RK4DragPhysicsDRS:
             _, target, _ = self._propagate_to_y(rb,p[7:10],self.pitch_length_m)
             dt = max(0.,contact_time-tb) if contact_time is not None else 0.
             impact = integrate_rk4_drag(rb,p[7:10],np.array([dt]),k_d=self.k_d)[0][0]
-            return np.array([target[0],target[2],rb[0],impact[0],rb[1]])
+            return np.array([target[0],target[2],rb[0],impact[0],rb[1],impact[1],impact[2]])
 
         base_xz = coordinates(p_opt)[:2]
-        J_st = np.zeros((5, len(p_opt)), dtype=np.float64)
+        J_st = np.zeros((7, len(p_opt)), dtype=np.float64)
         eps = 1e-4
         for j in range(len(p_opt)):
             dp = np.zeros_like(p_opt)
@@ -906,11 +932,19 @@ class RK4DragPhysicsDRS:
         hit_full = (np.abs(samples[:, 0]) <= WICKET_OUTER_HALF_W) & (samples[:, 1] >= 0.0) & (samples[:, 1] <= STUMP_HEIGHT)
         hit_clip = (np.abs(samples[:, 0]) <= WICKET_OUTER_HALF_W + BALL_RADIUS_M) & (samples[:, 1] >= -BALL_RADIUS_M) & (samples[:, 1] <= STUMP_HEIGHT + BALL_RADIUS_M)
 
+        tb, rb, _ = find_bounce_rk4(p_opt[:3], p_opt[3:6], k_d=self.k_d, a_swing_x=float(p_opt[6]))
+        dt = max(0., contact_time-tb) if contact_time is not None else 0.
+        _, velocity = integrate_rk4_drag(rb, p_opt[7:10], np.array([dt]), k_d=self.k_d)
+        half_frame = np.abs(velocity[0])*.5*interval_s
         return {
             "pitch_sigma_x_m": float(np.sqrt(max(0.,cov[2,2]))),
             "pitch_sigma_y_m": float(np.sqrt(max(0.,cov[4,4]))),
             "impact_sigma_x_m": float(np.sqrt(max(0.,cov[3,3]))),
-            "half_frame_x_m": float(abs(p_opt[7])*.5/fps) if fps else 0.,
+            "impact_sigma_y_m": float(np.sqrt(max(0.,cov[5,5]))),
+            "impact_sigma_z_m": float(np.sqrt(max(0.,cov[6,6]))),
+            "half_frame_x_m": float(half_frame[0]),
+            "half_frame_y_m": float(half_frame[1]),
+            "half_frame_z_m": float(half_frame[2]),
             "stumps_sigma_x_m": sx,
             "stumps_sigma_z_m": sz,
             "cov_xz": cov_clean.tolist(),

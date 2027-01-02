@@ -125,6 +125,23 @@ class DeliveryReviews(unittest.TestCase):
         self.assertEqual(bowled(ev, confirmed)["decision"], "BOWLED")
         self.assertIsNone(wide(ev, self.facts, .89)["decision"])
 
+    def test_bowled_rechecks_saved_support(self):
+        facts = ReviewFacts("legal", "none", wicket_event="delivered-ball")
+        motion = dict(frame=11, changes=[dict(rod=1, frames=[11, 12])], detector_frames=[8, 8])
+        def call():
+            ev = self.evidence(.01, contact=dict(classification="wicket_candidate", wicket_motion=motion))
+            return bowled(ev, facts)["decision"]
+        self.assertIsNone(call())
+        motion["detector_frames"] = [9, 10, 11]
+        self.timing["is_dup"][12] = True
+        self.assertIsNone(call())
+        self.timing["is_dup"][12] = False
+        self.assertEqual(call(), "BOWLED")
+        motion["changes"][0]["frames"] = [13, 14]
+        self.assertIsNone(call())
+        motion["frame"] = 13
+        self.assertIsNone(call())
+
     def test_lbw_snapshot_and_separate_images(self):
         track = delivery(0.)
         frames = [np.zeros((1280,720,3), np.uint8)] * 16

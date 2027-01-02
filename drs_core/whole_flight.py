@@ -256,8 +256,11 @@ def _describe(fit, points, ids, times, origin, pixels, camera, length, clock, va
         sigma = np.array([np.inf, np.inf])
     sigma = np.where(np.isfinite(sigma), sigma, 99.)
     measured = bool(bounced and len(rise) >= 3 and sigma[1] <= 1.)
-    pre = flight(p, np.linspace(0., split, 90))
-    post = flight(p, np.linspace(split, arrival, 36)) if bounced else np.zeros((0, 3))
+    # A fit can predict the turn after the last image observation. Preserve
+    # that geometry separately, without drawing an unsupported approach.
+    pre = flight(p, np.linspace(0., min(split, times[keep[-1]]), 90))
+    turn = flight(p, np.array([split]))[0]
+    post = flight(p, np.linspace(split, arrival, 36)) if len(rise) else np.zeros((0, 3))
     last = int(ids[keep[-1]])
     arrival_frame = int(np.clip(np.searchsorted(clock, origin+arrival), 0, len(clock)-1))
     while arrival_frame > last and not valid[arrival_frame]:
@@ -272,8 +275,9 @@ def _describe(fit, points, ids, times, origin, pixels, camera, length, clock, va
     return dict(
         decision_basis="estimated_only", points=kept, predicted_frames=0,
         image_turn_frame=int(np.argmin(abs(np.asarray(clock)-(origin+split)))),
-        t_bounce_abs=float(origin+split), r_bounce=pre[-1].tolist(),
+        t_bounce_abs=float(origin+split), r_bounce=turn.tolist(),
         last_observation_frame=last, arrival_frame=arrival_frame,
+        last_observation_time_s=float(clock[last]), arrival_time_s=float(origin+arrival),
         incoming_count=len(lead), outgoing_count=len(rise), time_scale=1.,
         v_at_bounce=p[3:6].tolist(), a_swing_x=float(p[6]),
         incoming_rmse_px=error(lead), outgoing_rmse_px=error(rise),

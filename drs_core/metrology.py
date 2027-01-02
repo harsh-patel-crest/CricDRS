@@ -550,6 +550,7 @@ class StumpMetrology:
             valid[idx] = True
 
         # Do not blend anchors across a missing transform or changing zoom.
+        interpolation_error_px = [0.] * n
         breaks = [i for i, mat in enumerate(motion) if i and
                   (mat is None or abs(np.linalg.norm(mat[:, 0])-1.) > .015)]
         for a, b in zip(kf_ids, kf_ids[1:]):
@@ -568,7 +569,16 @@ class StumpMetrology:
                 mat = motion[i]
                 estimate = estimate @ mat[:, :2].T + mat[:, 2]
                 projected, _ = cv2.projectPoints(self.world_pts[[2, 8]], rvecs[i], tvecs[i], K_locked, dist_locked)
-                valid[i] = np.max(np.linalg.norm(projected[:, 0] - estimate, axis=1)) <= tolerance
+                # Check the far anchor as well. A bad pose can agree with the
+                # preceding frame while drifting away from the next measurement.
+                reverse = transport(locked_kfs[b]["reproj_2d"][[2, 8]], motion, b, i)
+                if reverse is None:
+                    continue
+                error = max(np.linalg.norm(projected[:, 0] - ref, axis=1).max()
+                            for ref in (estimate, reverse))
+                if error <= tolerance:
+                    valid[i] = True
+                    interpolation_error_px[i] = float(error)
 
         tracked = extend_poses(frames, motion, locked_kfs, self.world_pts, valid, rvecs, tvecs)
         if sparse and len(tracked) < 2:
@@ -591,6 +601,7 @@ class StumpMetrology:
             "tvecs": tvecs,
             "keyframes": locked_kfs,
             "frame_motion": motion,
+            "interpolation_error_px": interpolation_error_px,
             "valid_pose": valid,
             "fallback_frames": sorted(set(kf_ids) - set(primary)),
             "rejected_frames": sorted(set(kf_indices) - set(kf_ids)),

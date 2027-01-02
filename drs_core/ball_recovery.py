@@ -141,6 +141,7 @@ def detector_hits(perc, patch, rect, scale, diameter, frame, diff, frames=None, 
             continue
         results.append(dict(frame=frame,u=u,v=v,bw=bw,bh=bh,conf=float(conf),
                             sigma=max(1.1,.26*long),source="recovery_yolo",scale=scale,
+                            moving=bool(moving),
                             axis=([1.,0.] if bw > bh else [0.,1.]) if streak else None))
     return results
 

@@ -29,7 +29,7 @@ def main():
         else:
             check_bundle(data, args.video)
             drs = data["drs"]
-        end = replay_review(drs, data["calibration"]).frame
+        end = replay_review(drs, data["calibration"], data["timing"]).display_frame
     except (KeyError, TypeError, ValueError, OSError) as exc:
         parser.error(str(exc))
     cal = data["calibration"]

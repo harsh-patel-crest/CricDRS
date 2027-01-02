@@ -109,6 +109,15 @@ class AutomaticReviewTests(TestCase):
         flight["impact_source"] = "reviewed_frame"
         self.assertEqual(replay_review(flight,self.cal).frame,self.end)
 
+    def test_reviewed_no_ball_does_not_confirm_an_impact(self):
+        flight = deepcopy(self.full)
+        flight["lbw"] = dict(status="excluded", decision="NOT OUT", inputs=dict(delivery="no-ball"))
+        flight["verdict"]["decision"] = "NOT OUT"
+        view = replay_review(flight, self.cal)
+        self.assertEqual(view.display_cards["decision"], "NOT OUT")
+        self.assertEqual(view.display_cards["impact"], "UNKNOWN")
+        self.assertIsNone(view.marker)
+
     def test_automatic_call_requires_independent_object_evidence(self):
         flight = deepcopy(self.full)
         flight["contact"] = self.short()["contact"]

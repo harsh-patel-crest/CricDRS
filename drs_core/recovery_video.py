@@ -123,6 +123,39 @@ def draw_trajectory(image, i, points, scale, turn):
         previous = frame, xy, p["interpolated"]
 
 
+def fitted_overlay(fit, cal, timing=None, recovered=()):
+    """Display accepted pixels. A bracketed projection is display-only."""
+    from .physics_drs import MAX_OBSERVATION_GAP, project_per_frame
+    from .flight_recovery import continuous
+
+    points = {}
+    for p in [*recovered, *fit["inliers"]]:
+        i = int(p["frame"])
+        if (i <= fit.get("impact_frame", i) and 0 <= p.get("err_px", 0) <= 7
+                and (timing is None or (cal["valid_pose"][i] and not timing["is_dup"][i]))):
+            points[i] = dict(frame=i, u=float(p["u"]), v=float(p["v"]), interpolated=False)
+    marker = None
+    if points and timing is not None:
+        t = timing["t_true"]
+        turn = fit["t_bounce_abs"]
+        valid = [i for i in range(min(points), max(points)+1)
+                 if not timing["is_dup"][i] and cal["valid_pose"][i]]
+        nearest = min(valid, key=lambda i: abs(t[i]-turn), default=None)
+        before = max((i for i in points if t[i] <= turn), default=None)
+        after = min((i for i in points if t[i] >= turn), default=None)
+        if (nearest is not None and before is not None and after is not None
+                and t[after]-t[before] <= MAX_OBSERVATION_GAP + 1e-6 and continuous(cal, before, after)):
+            marker = nearest
+            if marker not in points:
+                u, v = project_per_frame(np.array([fit["r_bounce"]], float), [marker], cal)[0]
+                if 0 <= u < cal["W"] and 0 <= v < cal["H"]:
+                    points[marker] = dict(frame=marker, u=float(u), v=float(v), interpolated=True)
+                else:
+                    marker = None
+    return dict(status="rebound" if marker is not None else "incoming", bounce_frame=marker,
+                points=[points[i] for i in sorted(points)], source="validated_flight")
+
+
 def render_review(frames, fps, cal, report, result, path, fit=None, estimate=False, calibration=False,
                   overlay=None):
     """Show measured pixels and search areas. Never feed this video back to tracking."""
@@ -167,8 +200,9 @@ def render_review(frames, fps, cal, report, result, path, fit=None, estimate=Fal
             caption = "Teal  visual track     Gold  candidates     White  possible bounce"
         if not tracked:
             caption = "Gold  unverified candidates" if overlay else "No ball candidates detected"
-        trajectory = report.get("trajectory_2d")
-        replay_est = report.get("replay_estimate") or {}
+        trajectory = ((report.get("overlay_trajectory") or fitted_overlay(fit, cal))
+                      if fit else report.get("trajectory_2d"))
+        replay_est = {} if fit else report.get("replay_estimate") or {}
         replay_added = replay_est.get("estimated") or []
         has_replay_path = False
         if trajectory:
@@ -179,6 +213,9 @@ def render_review(frames, fps, cal, report, result, path, fit=None, estimate=Fal
                 "insufficient": "INSUFFICIENT EVIDENCE",
             }[trajectory["status"]]
             caption = "Teal  fitted path     Gold  interpolated     White  possible bounce"
+            if fit:
+                title = "2D BALL OVERLAY   /   VALIDATED FLIGHT"
+                caption = "Teal  observations     Gold  projected     White  fitted bounce"
             if replay_added:
                 for p in replay_added:
                     f_idx = int(p["frame"])

@@ -75,7 +75,8 @@ def assess(video, directory, args):
                 command.append("--" + key.replace("_", "-"))
                 if value is not True:
                     command.extend(map(str, value if isinstance(value, (list,tuple)) else [value]))
-    for key in ("delivery","shot","first_contact","contact_frame","capture_fps"):
+    for key in ("delivery","shot","first_contact","contact_frame","capture_fps",
+                "contact_depth_m","contact_depth_sigma_m"):
         if getattr(args,key,None) is not None:
             command += ["--"+key.replace("_","-"),str(getattr(args,key))]
     if getattr(args,"project_estimated",False):
@@ -93,7 +94,12 @@ def assess(video, directory, args):
                 result[key] = data[key]
         if "replay" in info:
             result["replay"] = info["replay"]
-        if "replay_estimate" in info:
+        if "overlay_trajectory" in info:
+            trajectory = info["overlay_trajectory"]
+            result["overlay_trajectory"] = dict(source=trajectory["source"],
+                                                bounce_frame=trajectory["bounce_frame"],
+                                                recovered_frames=[p["frame"] for p in info.get("recovered_observations", [])])
+        elif "replay_estimate" in info:
             re_info = info["replay_estimate"]
             result["replay_estimate"] = {
                 "mode": re_info.get("mode"),
@@ -126,11 +132,13 @@ def assess(video, directory, args):
         for key in ("calibration_quality","total_frames","duplicates","effective_fps","width","height","valid_frames",
                     "camera_profile","median_rmse_px","candidate_frames","initial_bounce_frame",
                     "cadence","bounce_trials","time_source","batter_region","delivery_window",
-                    "incoming_span","disjoint_paths_rejected","zoom_window","whole_flight_check","second_look"):
+                    "incoming_span","disjoint_paths_rejected","zoom_window","whole_flight_check","second_look",
+                    "events"):
             if key in info:
                 result[key] = info[key]
         if data.get("drs"):
             result["impact_frame"] = data["drs"]["impact_frame"]
+            result["impact_source"] = data["drs"].get("impact_source")
         else:
             result.update(reason=info["failure"], advice=advice(info["stage"]))
             estimate = info.get("estimate", {})
@@ -168,16 +176,6 @@ def assess(video, directory, args):
         if 0 <= x < w and 0 <= y < h:
             zoom += ["--impact-frame", str(i), "--center", str(x), str(y)]
             image_only = True
-    elif result["drs"] == "ESTIMATED" and "detector_gap" in info.get("estimate", {}):
-        # Review timing only. Never feed an estimated path into the DRS renderer.
-        path = info["estimate"]
-        end = path["points"][-1]
-        w,h = info["width"],info["height"]
-        x,y = source_pixels([end["u"],end["v"]], info.get("lens"), w, h)
-        if 0 <= x < w and 0 <= y < h:
-            zoom += ["--impact-frame", str(end["frame"]), "--center", str(x), str(y)]
-            image_only = True
-            result.update(image_turn_frame=path["image_turn_frame"], detector_gap=path["detector_gap"])
     elif (result["drs"] == "ESTIMATED" and wide.get("image_track") and not wide.get("full_toss")
           and (wide.get("status") == "candidate" or wide.get("zoom_crossing"))):
         w,h = info["width"],info["height"]
@@ -185,6 +183,23 @@ def assess(video, directory, args):
         if 0 <= x < w and 0 <= y < h:
             zoom += ["--impact-frame", str(wide["frame"]), "--center", str(x), str(y)]
             image_only = wide_zoom = True
+    if result["drs"] == "ESTIMATED" and not image_only:
+        # Avoid jumping to a separate approach, swing or later delivery.
+        path = info.get("estimate", {})
+        observed = [p for p in path.get("points", ()) if p.get("source") != "prediction"]
+        if observed:
+            end = observed[-1]
+            w, h = info["width"], info["height"]
+            x, y = source_pixels([end["u"], end["v"]], info.get("lens"), w, h)
+            if 0 <= x < w and 0 <= y < h:
+                zoom += ["--impact-frame", str(end["frame"]), "--center", str(x), str(y)]
+                image_only = True
+            else:
+                result.update(zoom="UNAVAILABLE", zoom_reason="Last observation outside source image")
+                return result
+        if "detector_gap" in path:
+            result.update(image_turn_frame=path["image_turn_frame"], detector_gap=path["detector_gap"])
+    target = None
     try:
         options = run_zoom.parser().parse_args(zoom)
         options.delivery_window = result.get("delivery_window") or result.get("zoom_window")
@@ -202,6 +217,20 @@ def assess(video, directory, args):
         result.update(zoom="UNAVAILABLE", zoom_reason=str(exc))
     except Exception as exc:
         result.update(zoom_reason=f"{type(exc).__name__} {exc}")
+    if (getattr(args, "review_mode", None) == "auto" and result.get("stage") == "calibration"
+            and result["drs"] == "UNAVAILABLE" and result.get("zoom") == "READY"
+            and getattr(target, "wicket_heights", None) is not None):
+        # Limit the independent 2D search to the approach. Later motion can
+        # dominate the longest chain after the ball has passed the striker.
+        from drs_core.ball_tracking import review_clip
+        end = result["zoom_frame"]
+        options = argparse.Namespace(**dict(vars(args), frame_range=f"0:{end}", approach_target=target))
+        fallback = review_clip(video, directory, stem, options)
+        result["ball_only"] = dict(fallback.get("reviews", {}).get("ball", {}),
+                                   bundle=fallback.get("bundle"), decision=None,
+                                   tracked_frames=fallback.get("tracked_frames", 0))
+        if "error" in fallback:
+            result["ball_only"].update(status="error", reason=fallback["error"])
     return result
 
 

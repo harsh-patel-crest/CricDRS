@@ -11,7 +11,7 @@ import numpy as np
 
 import run_auto
 import run_drs_poc
-from drs_core.ball_tracking import draw_trail, track
+from drs_core.ball_tracking import draw_trail, possible_bounce, track
 from drs_core.ball_input import SMALL_MODEL
 
 
@@ -20,6 +20,33 @@ def point(i, x):
 
 
 class TrackTests(unittest.TestCase):
+    def test_fallback_needs_one_recent_track_near_striker(self):
+        target = SimpleNamespace(frame=20, centers=np.tile([100., 60.], (21, 1)),
+                                 wicket_heights=np.full(21, 32.))
+        rows = {i: [point(i, 40+4*i)] for i in range(9)}
+        self.assertFalse(track(rows, 30, 720, target=target))
+        rows.update({i: [point(i, 400+5*i)] for i in range(14, 21)})
+        self.assertFalse(track(rows, 30, 720, target=target))
+        for i in range(14, 21):
+            rows[i].append(point(i, 5*i))
+        self.assertEqual(track(rows, 30, 720, target=target)[-1]["u"], 100)
+        for i in range(14, 21):
+            rows[i].append(point(i, 5*i-60))
+        self.assertFalse(track(rows, 30, 720, target=target))
+
+    def test_duplicate_exposures_and_upward_turns_are_not_bounces(self):
+        times = np.arange(21)/50.
+        timing = dict(t_true=times, is_dup=np.zeros(len(times), bool), effective_fps=50.)
+        info = dict(width=720, height=1280)
+        pts = [dict(point(i, 100+5*i), v=500-10*abs(i-10)) for i in range(21)]
+        self.assertEqual(possible_bounce(pts, info, timing), 10)
+        reverse = [dict(p, v=1000-p["v"]) for p in pts]
+        self.assertIsNone(possible_bounce(reverse, info, timing))
+        timing["is_dup"][10] = True
+        self.assertNotEqual(possible_bounce(pts, info, timing), 10)
+        observed = track({i: [p] for i,p in enumerate(pts)}, 50, 720, timing=timing)
+        self.assertNotIn(10, [p["frame"] for p in observed])
+
     def test_marker_preserves_the_ball(self):
         image = np.full((720, 720, 3), 120, np.uint8)
         points = {i: point(i, x) for i, x in enumerate((40, 58, 60))}

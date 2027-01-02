@@ -484,6 +484,7 @@ def _turn_metrics(left: _SegmentFit, right: _SegmentFit, tau_star: float) -> tup
 @dataclass(frozen=True)
 class _SplitCandidate:
     bounce_idx: int
+    turn_tau: float
     left: _SegmentFit
     right: _SegmentFit
     combined_inliers: int
@@ -610,6 +611,7 @@ def _evaluate_split(
     hint_match = hint_frame is not None and int(obs.frames[last_left_i]) == hint_frame
     return _SplitCandidate(
         bounce_idx=last_left_i,
+        turn_tau=float(np.clip(tau_star, tau_l, tau_r)),
         left=left,
         right=right,
         combined_inliers=left.count + right.count,
@@ -884,9 +886,14 @@ def build_trajectory(visual: Any, timing: Any, width: float, height: float) -> d
         )
         points = pts_left + pts_right
         points.sort(key=lambda p: p["frame"])
+        # The last incoming sample is a split boundary, not the turn time.
+        # Snap the closest approach to an actual supporting exposure.
+        turn = t0 + duration * rebound.turn_tau
+        marker = min((p["frame"] for p in points if not p["interpolated"]),
+                     key=lambda f: round(abs(t_true[f] - turn), 7))
         return {
             "status": "rebound",
-            "bounce_frame": int(obs.frames[rebound.bounce_idx]),
+            "bounce_frame": int(marker),
             "points": points,
         }
 

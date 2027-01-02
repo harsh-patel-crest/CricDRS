@@ -130,6 +130,43 @@ def _search(frames, cal, timing, perc, index, center, diameter, report, refine=F
     return hits
 
 
+def recover_observations(track, frames, cal, timing, perc, report, k_d):
+    """Recheck short holes against source pixels, never extend a track past its endpoint."""
+    from .physics_drs import integrate_rk4_drag, project_per_frame
+
+    t = timing["t_true"]
+    turn = track["t_bounce_abs"]
+    occupied = {p["frame"] for p in track["inliers"] if 0 <= p["err_px"] <= 7}
+    anchors = sorted({p["frame"] for p in track["inliers"] if p["source"] in DETECTOR_SOURCES
+                      and 0 <= p["err_px"] <= 7 and p["frame"] <= track["impact_frame"]
+                      and not timing["is_dup"][p["frame"]]})
+    recovered = []
+    for lo, hi in zip(anchors, anchors[1:]):
+        if (hi == lo+1 or t[hi] <= turn or not continuous(cal, lo, hi)
+                or not 0 < t[hi]-t[lo] <= MAX_OBSERVATION_GAP + 1e-6):
+            continue
+        for i in range(lo+1, hi):
+            if i in occupied or timing["is_dup"][i] or t[i] < turn:
+                continue
+            pos, _ = integrate_rk4_drag(np.array(track["r_bounce"]), np.array(track["v1"]),
+                                        np.array([t[i]-turn]), k_d=k_d)
+            depth = cv2.Rodrigues(cal["rvecs"][i])[0][2] @ pos[0] + cal["tvecs"][i].ravel()[2]
+            if depth <= 0:
+                continue
+            size = 2*BALL_RADIUS_M*cal["K"][0, 0]/depth
+            center = project_per_frame(pos, [i], cal)[0]
+            hits = _search(frames, cal, timing, perc, i, center, size, report)
+            close = [p for p in hits if p["source"] in DETECTOR_SOURCES
+                     and np.linalg.norm(_xy(p)-center) <= np.clip(.65*size, 3, 7)]
+            if len(close) != 1 or not close[0].get("moving") or close[0]["conf"] < .15:
+                continue
+            p = close[0]
+            recovered.append(dict(frame=i, u=float(p["u"]), v=float(p["v"]), source=p["source"],
+                                  conf=float(p["conf"]), bracket=[lo, hi],
+                                  err_px=float(np.linalg.norm(_xy(p)-center))))
+    return recovered
+
+
 def _flow_hit(frames, left, right, index, candidates, size):
     """Require both adjacent observations to track to the same measured blob."""
     if not candidates:

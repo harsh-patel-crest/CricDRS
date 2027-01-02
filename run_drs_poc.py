@@ -121,6 +121,7 @@ def main(argv=None):
                              args.out_dir, args.prefix, width=args.width)
         with open(json_path, "w", encoding="utf8") as fp:
             json.dump({"video": os.path.basename(args.video), "tracking_status": "unavailable",
+                       "video_sha256": video_digest(args.video),
                        "tracking_result": "UNAVAILABLE", "recovery": report,
                        "lbw": dict(status="withheld",decision=None,reasons=[str(exc)],inputs=evidence(args)),
                        "reason": str(exc), "drs": None,
@@ -240,6 +241,7 @@ def run_delivery(args, t0, json_path, report):
             "total_frames": len(frames), "median_rmse_px": cal["median_rmse_px"],
             "reference": report.get("reference"),
             "quality": cal["quality"],
+            "interpolation_error_px": cal.get("interpolation_error_px", [0.] * len(frames)),
             "K": cal["K"].tolist(), "dist": cal["dist"].tolist(),
             "W": cal["W"], "H": cal["H"], "valid_pose": cal["valid_pose"].tolist(),
             "tracked_from": cal["tracked_from"], "sparse_calibration": cal["sparse_calibration"],
@@ -306,7 +308,8 @@ def run_delivery(args, t0, json_path, report):
             or timing["is_dup"][args.contact_frame] or not cal["valid_pose"][args.contact_frame]):
         raise TrackingUnavailable("Reviewed frame unavailable, duplicated or missing camera pose")
     solver = RK4DragPhysicsDRS(pitch_length_m=args.pitch_length, batter_hand=args.batter_hand or "RHB",
-                               trim_tail=args.trim_tail, contact_frame=args.contact_frame)
+                               trim_tail=args.trim_tail, contact_frame=args.contact_frame,
+                               contact_depth_m=args.contact_depth_m, contact_depth_sigma_m=args.contact_depth_sigma_m)
     drs = None
     before_analysis = dict(report)
     try:
@@ -331,13 +334,31 @@ def run_delivery(args, t0, json_path, report):
             report["whole_flight_check"] = check
             if check.get("review_required"):
                 print(f"[Review] Bounce estimates differ by {check['difference_m']:.2f} m. Keeping strict track.")
+        from drs_core.delivery_evidence import event_summary
+        facts = evidence(args)
+        lbw = review_delivery(drs, report.get("estimate"), frames, cands1, cal, timing, solver,
+                              perc.detect_batter_pad_box if args.pose_model else None,
+                              facts, args.project_estimated,
+                              perception=perc if args.recovery != "off" else None)
+        report["events"] = event_summary(drs, report.get("estimate"), facts)
     finally:
-        if not args.check:
-            from drs_core.visual_recovery import record_replay_estimate
+        from drs_core.visual_recovery import record_replay_estimate
+        try:
+            record_replay_estimate(report, fps, len(frames))
+        except (TypeError, ValueError, RuntimeError) as exc:
+            report["replay_estimate_error"] = str(exc)
+        if drs is not None:
+            from drs_core.flight_recovery import recover_observations
+            from drs_core.recovery_video import fitted_overlay
+            recovered = []
             try:
-                record_replay_estimate(report, fps, len(frames))
-            except (TypeError, ValueError, RuntimeError) as exc:
-                report["replay_estimate_error"] = str(exc)
+                if args.recovery != "off":
+                    recovered = recover_observations(drs, frames, cal, timing, perc, report, solver.k_d)
+                    report["recovered_observations"] = recovered
+                report["overlay_trajectory"] = fitted_overlay(drs, cal, timing, recovered)
+            except (ValueError, RuntimeError, cv2.error) as exc:
+                report["overlay_recovery_error"] = str(exc)
+        if not args.check:
             path = Path(args.out_dir) / f"{args.prefix}_overlay.mp4"
             try:
                 render_review(frames, fps, cal, report, "2D", path, drs, overlay=cands1)
@@ -347,20 +368,10 @@ def run_delivery(args, t0, json_path, report):
             else:
                 report["overlay"] = path.name
                 print(f"[Ball overlay] {path}")
-        else:
-            from drs_core.visual_recovery import record_replay_estimate
-            try:
-                record_replay_estimate(report, fps, len(frames))
-            except (TypeError, ValueError, RuntimeError) as exc:
-                report["replay_estimate_error"] = str(exc)
     if drs is not None:
         print(f"[Joint] bounce {drs['t_bounce_abs']:.4f}s | Y={drs['r_bounce'][1]:.2f}m | "
               f"{drs['n_pre_inliers']} pre, {drs['n_post_inliers']} post | "
               f"RMSE={drs['rmse_px']:.2f}px | F{drs['impact_frame']} {drs['impact_source']}")
-    lbw = review_delivery(drs,report.get("estimate"),frames,cands1,cal,timing,solver,
-                          perc.detect_batter_pad_box if args.pose_model else None,
-                          evidence(args),args.project_estimated,
-                          perception=perc if args.recovery!="off" else None)
     print(f"[LBW] {lbw['decision'] or 'NO CALL'} | {' | '.join(lbw['reasons'])}")
     flight = drs or report.get("estimate")
     if flight and "curves_3d" in flight:
@@ -439,6 +450,7 @@ def run_delivery(args, t0, json_path, report):
                 "pitch_length_m": args.pitch_length,
                 "f_locked": cal["f_locked"],
                 "quality": cal["quality"],
+                "interpolation_error_px": cal.get("interpolation_error_px", [0.] * len(frames)),
                 "median_rmse_px": cal["median_rmse_px"],
                 "n_valid_keyframes": cal["n_valid_keyframes"],
                 "valid_frame_span": cal["valid_frame_span"],

@@ -14,6 +14,10 @@ def add_review_args(parser):
                         default="unknown", help="First interception established by external review")
     parser.add_argument("--shot", choices=("played","no-shot","unknown"), default="unknown")
     parser.add_argument("--contact-frame", type=int, help="Zero-based externally reviewed interception frame")
+    parser.add_argument("--contact-depth-m", type=float,
+                        help="Independently measured distance in front of striker's stumps at reviewed contact")
+    parser.add_argument("--contact-depth-sigma-m", type=float,
+                        help="Standard uncertainty of the independent contact distance in metres")
 
 
 def evidence(args):
@@ -29,10 +33,16 @@ def calibration_error(cal, track, frame):
         return None
     depth = (cv2.Rodrigues(np.asarray(cal["rvecs"][frame],float))[0]@
              np.array(track["r_stumps"])+np.asarray(cal["tvecs"][frame]).reshape(3))[2]
-    if depth <= 0 or not np.isfinite(depth) or not np.isfinite(wicket):
+    f = np.asarray(cal["K"])[0,0]
+    if not np.isfinite([depth, f, wicket]).all() or depth <= 0 or f <= 0 or wicket < 0:
         return None
     pixel_error = np.hypot(wicket, max(1.,cal.get("median_rmse_px",0.)))
-    return float(pixel_error*depth/np.asarray(cal["K"])[0,0])
+    if "interpolation_error_px" in cal:
+        errors = cal["interpolation_error_px"]
+        if not 0 <= frame < len(errors) or not 0 <= errors[frame] < np.inf:
+            return None
+        pixel_error = np.hypot(pixel_error, errors[frame])
+    return float(pixel_error*depth/f)
 
 
 def validate_lbw(track, cal, facts, contact):
@@ -103,6 +113,23 @@ def validate_lbw(track, cal, facts, contact):
     w,r,h = WICKET_OUTER_HALF_W,BALL_RADIUS_M,STUMP_HEIGHT
     outcome["margins_m"] = dict(camera=camera, pitch=pitch_margin, impact=impact_margin,
                                 wicket_x=dx, wicket_z=dz)
+    depth_fields = ("impact_sigma_y_m", "impact_sigma_z_m", "half_frame_y_m", "half_frame_z_m")
+    if "measured_depth" in track or any(key in unc for key in depth_fields):
+        if any(not 0 <= unc.get(key, -1.) < np.inf for key in depth_fields):
+            reasons.append("Missing depth or height uncertainty")
+            return outcome
+        # Local sensitivity to focal scale around the anchored wicket plane.
+        depth = track["impact_dist_from_stumps_m"]
+        depth_sigma = max(unc["impact_sigma_y_m"], track.get("measured_depth", {}).get("depth_sigma_m", 0.))
+        dy = 2*float(np.hypot(depth_sigma, focal*depth)) + unc["half_frame_y_m"]
+        height = 2*float(np.hypot(camera, unc["impact_sigma_z_m"])) + unc["half_frame_z_m"]
+        if not np.isfinite([dy, height]).all() or min(dy, height) < 0:
+            reasons.append("Unresolved contact depth or height")
+            return outcome
+        outcome["margins_m"].update(impact_depth=dy, impact_height=height)
+        if depth <= dy or track["r_impact"][2] - height <= r:
+            reasons.append("Contact uncertainty overlaps wicket plane or ground")
+            return outcome
     shot = facts.get("shot")
     if (pitch+pitch_margin < -w or impact+impact_margin < -w-r
             or (impact-impact_margin > w+r and shot=="played")

@@ -451,10 +451,28 @@ The four broadcast cards appear on every final 3D replay. Read `recovery.replay`
 
 - A supported deflection near the shin or blade selects the nearest non-duplicate source exposure. The red curve ends at the continuous-time estimate. The last measured position remains separate in the analysis. If there is no supported contact, the automatic replay omits the impact ring.
 - On a full track a conditional model call assumes a legal delivery. It requires distinct detector support and localized shin and blade cues without conflicting proximity. A missing blade measurement cannot establish pad first. The result remains a model estimate.
-- Estimated and unverified replays display `NO DECISION` on the Model Call card. A reviewed result takes precedence. The separate `lbw.decision` remains null when the validated call is withheld.
+- Estimated, unverified and conditional replays display `NO DECISION` on the Model Call card. A reviewed result takes precedence. The separate `lbw.decision` remains null when the validated call is withheld.
 - For eligible short flights the Wickets card compares the plausible speed-retention fits and refits the final observation at ±3 pixels horizontally and vertically. Those stress tests are stored in `sensitivity.pixel_test_targets_m`. A boundary disagreement gives `UMPIRE'S CALL`. These are sensitivity checks, not a calibrated probability.
 
 ### Contact evidence and uncertainty
+
+Use `recovery.events` in a bundle or `events` in a batch report. The legacy `drs.impact_frame` can be a track endpoint. Only `contact_frame` with `contact_status=reviewed` identifies an externally reviewed interception. Compare `last_observation_frame`, `deflection_candidate_frame` and `projected_wicket_time_s` separately. Estimated replays without supported deflection freeze at the last observation.
+
+For a reviewed contact, both runners accept `--contact-depth-m` and `--contact-depth-sigma-m` together with `--contact-frame` and `--first-contact`. Supply an independent measurement of the ball centre's distance in front of the striker's wicket at that exposure and its standard uncertainty in metres. Omit both if the only source is the replay. Check the residual in `drs.measured_depth`. Interpolated camera poses are checked against both adjacent measurements. Their disagreement in pixels contributes to the uncertainty margins.
+
+For validated flights, `recovery.overlay_trajectory` contains the displayed observations. The separate `trajectory_2d` is a diagnostic fit. The display can fill short gaps between observations with a unique detector match that also shows local motion. These retries appear in `recovery.recovered_observations` and cannot change the verdict. Gold projections are display-only.
+
+If calibration fails and a supported zoom identifies the striker's region, `run_auto.py --review auto` searches for a single image track reaching that region near the zoom time. The fallback uses presentation timestamps when available, respects capture-rate overrides and excludes repeated images. Its `ball_only.possible_bounce_frame` is a visual turn candidate. An approximate zoom based only on activity cannot trigger this fallback.
+
+For airborne Wide reviews, `reviews.wide.high_full_toss` compares passage height against the reviewed upright waist with an uncertainty allowance. This is a review cue separate from front-foot adjudication.
+
+### Scoring against held-out measurements
+
+Run `python score_delivery.py path/to/clip_bundle.json path/to/labels.json` on a new analysis bundle. In the labels JSON, include `video_sha256` for the source video. Optional fields are `centres_px` (an object keyed by zero-based frame numbers with [u, v] pairs in the overlay's original-resolution coordinate system), `bounce_frame`, `bounce_xy_m`, `contact_frame`, `contact_xyz_m` and `wicket_xz_m`. For lens-corrected footage use corrected pixel labels. X runs to the bowler's right, Y from the bowler's wicket toward the striker and Z upward from ground. Measure the ball centre. For a projected wicket target use a delivery with an uninterrupted path or an independent reference trajectory.
+
+The scorer reports coverage and pixel error separately, excludes interpolated centres and leaves missing results null. For the uncalibrated fallback, score its separate `*_ball_bundle.json`. A bounce marker may represent a projected turn even if there is no detector observation at that frame. The scorer compares contact position only at a matching reviewed frame without a supplied depth constraint. Supplied contact frames do not count as automatic detections. Keep clips used for tuning separate from the evaluation set.
+
+### Reading the review
 
 Use the usual `python run_auto.py samples/match-v4.mp4` command. For each clip, inspect `contact.classification`, `bounce_review` and, for short 3D fits, `projection_check` in `results.json`. The analysis bundle stores the same fields under `drs` or `recovery.estimate`.
 

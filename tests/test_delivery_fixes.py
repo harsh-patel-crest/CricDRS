@@ -161,7 +161,7 @@ class DeliveryTests(unittest.TestCase):
         for basis in ("estimated","unverified","reviewed","conditional"):
             cards = dict(decision=UMPIRE,wickets=UMPIRE)
             review = ReplayReview(0,None,None,None,cards,basis)
-            expected = "NO DECISION" if basis in ("estimated","unverified") else UMPIRE
+            expected = "NO DECISION" if basis in ("estimated","unverified","conditional") else UMPIRE
             self.assertEqual(review.display_cards["decision"],expected)
             self.assertEqual(review.display_cards["wickets"],UMPIRE)
             self.assertEqual(review.cards["decision"],UMPIRE)

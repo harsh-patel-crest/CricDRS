@@ -111,6 +111,17 @@ class Trajectory2DTests(TestCase):
             err = math.hypot(p["u"] - xy[p["frame"], 0], p["v"] - xy[p["frame"], 1])
             self.assertLess(err, 0.8)
 
+    def test_subframe_turn_selects_either_side_across_frame_rates(self):
+        for fps in (24, 30, 50, 60, 120):
+            for fraction in (.2, .8):
+                with self.subTest(fps=fps, fraction=fraction):
+                    times = np.arange(20)/fps
+                    turn = (9 + fraction)/fps
+                    xy = _rebound_curve(times, turn)
+                    pts = [(i, x, y, .9) for i, (x, y) in enumerate(xy)]
+                    path = build_trajectory(_make_visual(pts), _make_timing(times), 1280, 720)
+                    self.assertEqual(path["bounce_frame"], int(np.argmin(abs(times-turn))))
+
     def test_smooth_parabolic_arc_is_not_misclassified_as_rebound(self):
         fps = 30.0
         n = 24

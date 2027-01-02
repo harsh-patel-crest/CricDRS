@@ -38,8 +38,15 @@ def bounce_review(track, cal, timing, hand):
         return unavailable
     quality = cal.get("quality") or {}
     wicket = quality.get("max_wicket_sigma_px")
-    i = int(np.argmin(abs(timing["t_true"]-track["t_bounce_abs"])))
-    if (wicket is None or not cal["valid_pose"][i] or cal.get("alignment_only")
+    times = np.asarray(timing["t_true"])
+    valid = np.flatnonzero(~np.asarray(timing.get("is_dup", np.zeros(len(times))), bool))
+    if not len(valid):
+        return unavailable
+    i = int(valid[np.argmin(abs(times[valid]-track["t_bounce_abs"]))])
+    from .physics_drs import MAX_OBSERVATION_GAP
+    if abs(times[i]-track["t_bounce_abs"]) > MAX_OBSERVATION_GAP/2:
+        return unavailable
+    if (wicket is None or not 0 <= wicket < np.inf or not cal["valid_pose"][i] or cal.get("alignment_only")
             or quality.get("grade") not in ("measured","recovered")):
         return unavailable
     rb = np.asarray(track["r_bounce"],float)
@@ -56,6 +63,11 @@ def bounce_review(track, cal, timing, hand):
     sigma = np.array([fit.get("pitch_sigma_x_m",0.),fit.get("pitch_sigma_y_m",0.)])
     image_error = np.linalg.norm([wicket,max(1.,cal.get("median_rmse_px",0.)),
                                   max(1.,track.get("rmse_px",track.get("incoming_rmse_px",2.)))])
+    if "interpolation_error_px" in cal:
+        errors = cal["interpolation_error_px"]
+        if i >= len(errors) or not 0 <= errors[i] < np.inf:
+            return unavailable
+        image_error = np.hypot(image_error, errors[i])
     camera = image_error*np.linalg.norm(np.linalg.inv(jac),axis=1)
     samples = np.unique(np.array([rb,*track.get("bounce_samples_m",[])]),axis=0)
     spread = np.max(abs(samples[:,:2]-rb[:2]),axis=0)

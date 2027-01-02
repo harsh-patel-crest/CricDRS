@@ -13,6 +13,29 @@ from drs_core.inference import InferenceError
 
 
 class AutoOverlayTests(TestCase):
+    def test_estimated_zoom_uses_last_observation_not_later_activity_or_prediction(self):
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            self._setup(folder)
+
+            def estimated(cmd):
+                directory = Path(cmd[cmd.index("--out-dir")+1])
+                points = [dict(frame=17, u=103., v=212., source="winB"),
+                          dict(frame=19, u=110., v=230., source="prediction")]
+                info = dict(stage="post-bounce flight", failure="Short approach", width=320, height=480,
+                            estimate=dict(points=points), delivery_window=dict(start=31, end=77))
+                data = dict(tracking_result="ESTIMATED", drs=None, recovery=info)
+                (directory/"delivery_bundle.json").write_text(json.dumps(data))
+
+            with patch("run_drs_poc.main", side_effect=estimated), patch("run_zoom.run") as zoom:
+                zoom.return_value = SimpleNamespace(method="manual", frame=17, partial_approach=False)
+                run_auto.main([tmp, "--check", "--model-dir", tmp, "--out-dir", tmp])
+                options = zoom.call_args.args[0]
+                self.assertEqual(options.impact_frame, 17)
+                self.assertEqual(options.center, [103., 212.])
+                data = json.loads(next(folder.glob("review-*/results.json")).read_text())
+                self.assertEqual(data["clips"][0]["zoom"], "APPROXIMATE")
+
     def _setup(self, folder, video_name="delivery.mp4"):
         for name in (video_name, "best.pt", "calibration.tflite"):
             (folder / name).touch()
